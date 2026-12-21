@@ -1,8 +1,8 @@
-
 import { useEffect, useState } from "react";
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
   signOut
 } from "firebase/auth";
 import {
@@ -14,6 +14,7 @@ import {
   query,
   where,
   addDoc,
+  setDoc,
   updateDoc,
   deleteDoc,
   writeBatch,
@@ -32,9 +33,10 @@ import {
   Trash2,
   X,
   Trophy,
-  Dumbbell,
   Save,
-  Copy
+  Copy,
+  CheckCircle,
+  UserPlus
 } from "lucide-react";
 import { auth, db, firebaseReady } from "./firebase";
 
@@ -63,6 +65,7 @@ const trainingPrograms = [
 
 const emptyAthlete = {
   name: "",
+  email: "",
   birthDate: "",
   gender: "",
   ageGroup: "",
@@ -98,16 +101,12 @@ function parsePerformanceResult(value, event = "") {
 
   if (runningEvents.includes(event)) {
     if (cleaned.includes(":")) {
-      const match = cleaned.match(
-        /^(\d+):(\d{1,2})(?:\.(\d{1,3}))?$/
-      );
+      const match = cleaned.match(/^(\d+):(\d{1,2})(?:\.(\d{1,3}))?$/);
       if (!match) return NaN;
 
       const minutes = Number(match[1]);
       const seconds = Number(match[2]);
-      const milliseconds = Number(
-        (match[3] || "0").padEnd(3, "0")
-      );
+      const milliseconds = Number((match[3] || "0").padEnd(3, "0"));
 
       if (seconds >= 60) return NaN;
       return minutes * 60 + seconds + milliseconds / 1000;
@@ -120,9 +119,7 @@ function parsePerformanceResult(value, event = "") {
       Number((match[2] || "0").padEnd(3, "0")) / 1000;
   }
 
-  if (!/^(\d+)(?:\.(\d+))?\s*m?$/i.test(cleaned)) {
-    return NaN;
-  }
+  if (!/^(\d+)(?:\.(\d+))?\s*m?$/i.test(cleaned)) return NaN;
 
   return Number(cleaned.replace(/m$/i, "").trim());
 }
@@ -130,14 +127,21 @@ function parsePerformanceResult(value, event = "") {
 export default function App() {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [registrationRequest, setRegistrationRequest] = useState(null);
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [authMode, setAuthMode] = useState("login");
+
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
   const [athletes, setAthletes] = useState([]);
   const [records, setRecords] = useState([]);
   const [requests, setRequests] = useState([]);
+  const [registrationRequests, setRegistrationRequests] = useState([]);
   const [trainingSessions, setTrainingSessions] = useState([]);
   const [workoutTemplates, setWorkoutTemplates] = useState([]);
 
@@ -155,7 +159,6 @@ export default function App() {
   const [recordAgeFilter, setRecordAgeFilter] = useState("All");
   const [recordEventFilter, setRecordEventFilter] = useState("All");
 
-  // Training states
   const [showTrainingForm, setShowTrainingForm] = useState(false);
   const [trainingForm, setTrainingForm] = useState(emptyTraining);
   const [editingTrainingId, setEditingTrainingId] = useState(null);
@@ -165,32 +168,185 @@ export default function App() {
     new Date().toLocaleDateString("en-CA")
   );
 
+  const [approvalSelections, setApprovalSelections] = useState({});
+
+  // AUTHENTICATION AND ACCOUNT STATUS
+
   useEffect(() => {
     if (!auth || !db) return;
 
     return onAuthStateChanged(auth, async currentUser => {
       setUser(currentUser);
       setProfile(null);
+      setRegistrationRequest(null);
       setError("");
 
-      if (currentUser) {
-        try {
-          const snapshot = await getDoc(
-            doc(db, "users", currentUser.uid)
-          );
-          setProfile(snapshot.exists() ? snapshot.data() : null);
-        } catch (e) {
-          setError("Profile error: " + e.message);
+      if (!currentUser) return;
+
+      try {
+        const profileSnapshot = await getDoc(
+          doc(db, "users", currentUser.uid)
+        );
+
+        if (profileSnapshot.exists()) {
+          setProfile(profileSnapshot.data());
+          return;
         }
+
+        const requestSnapshot = await getDoc(
+          doc(db, "registrationRequests", currentUser.uid)
+        );
+
+        if (requestSnapshot.exists()) {
+          setRegistrationRequest(requestSnapshot.data());
+        }
+      } catch (e) {
+        setError("Account status error: " + e.message);
       }
     });
   }, []);
 
-  async function loadTeamData() {
-    if (!db) return;
+  async function refreshAccountStatus() {
+    if (!user) return;
+
+    setError("");
 
     try {
-      const [a, r, q, t, templates] = await Promise.all([
+      const profileSnapshot = await getDoc(
+        doc(db, "users", user.uid)
+      );
+
+      if (profileSnapshot.exists()) {
+        setProfile(profileSnapshot.data());
+        setRegistrationRequest(null);
+        return;
+      }
+
+      const requestSnapshot = await getDoc(
+        doc(db, "registrationRequests", user.uid)
+      );
+
+      setRegistrationRequest(
+        requestSnapshot.exists() ? requestSnapshot.data() : null
+      );
+    } catch (e) {
+      setError("Could not refresh account: " + e.message);
+    }
+  }
+
+  async function login(e) {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+
+    try {
+      await signInWithEmailAndPassword(
+        auth,
+        email.trim().toLowerCase(),
+        password
+      );
+    } catch (e) {
+      setError(e.code || e.message || "Login failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function register(e) {
+    e.preventDefault();
+    setError("");
+
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!fullName.trim()) {
+      setError("Please enter your full name.");
+      return;
+    }
+
+    if (!normalizedEmail.endsWith("@gmail.com")) {
+      setError("Please use a valid Gmail address.");
+      return;
+    }
+
+    if (password.length < 6) {
+      setError("Password must be at least 6 characters.");
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      const credential = await createUserWithEmailAndPassword(
+        auth,
+        normalizedEmail,
+        password
+      );
+
+      const newUser = credential.user;
+
+      await setDoc(
+        doc(db, "registrationRequests", newUser.uid),
+        {
+          uid: newUser.uid,
+          name: fullName.trim(),
+          email: normalizedEmail,
+          status: "pending",
+          createdAt: serverTimestamp()
+        }
+      );
+
+      setRegistrationRequest({
+        uid: newUser.uid,
+        name: fullName.trim(),
+        email: normalizedEmail,
+        status: "pending"
+      });
+
+      setPassword("");
+      setConfirmPassword("");
+      setError("");
+    } catch (e) {
+      setError(
+        "Registration failed: " + (e.code || e.message)
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function logout() {
+    try {
+      await signOut(auth);
+      setPassword("");
+      setConfirmPassword("");
+      setProfile(null);
+      setRegistrationRequest(null);
+      setAuthMode("login");
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  // LOAD TEAM DATA
+
+  async function loadTeamData() {
+    if (!db || !user || profile?.role !== "coach" && profile?.role !== "athlete") {
+      return;
+    }
+
+    try {
+      const [
+        athleteSnapshot,
+        recordSnapshot,
+        absenceSnapshot,
+        trainingSnapshot,
+        templateSnapshot
+      ] = await Promise.all([
         getDocs(query(collection(db, "athletes"), limit(20))),
         getDocs(query(collection(db, "performanceRecords"), limit(50))),
         getDocs(query(collection(db, "absenceRequests"), limit(50))),
@@ -198,13 +354,37 @@ export default function App() {
         getDocs(query(collection(db, "workoutTemplates"), limit(100)))
       ]);
 
-      setAthletes(a.docs.map(d => ({ id: d.id, ...d.data() })));
-      setRecords(r.docs.map(d => ({ id: d.id, ...d.data() })));
-      setRequests(q.docs.map(d => ({ id: d.id, ...d.data() })));
-      setTrainingSessions(t.docs.map(d => ({ id: d.id, ...d.data() })));
-      setWorkoutTemplates(
-        templates.docs.map(d => ({ id: d.id, ...d.data() }))
+      setAthletes(
+        athleteSnapshot.docs.map(d => ({ id: d.id, ...d.data() }))
       );
+
+      setRecords(
+        recordSnapshot.docs.map(d => ({ id: d.id, ...d.data() }))
+      );
+
+      setRequests(
+        absenceSnapshot.docs.map(d => ({ id: d.id, ...d.data() }))
+      );
+
+      setTrainingSessions(
+        trainingSnapshot.docs.map(d => ({ id: d.id, ...d.data() }))
+      );
+
+      setWorkoutTemplates(
+        templateSnapshot.docs.map(d => ({ id: d.id, ...d.data() }))
+      );
+
+      if (profile.role === "coach") {
+        const registrationSnapshot = await getDocs(
+          collection(db, "registrationRequests")
+        );
+
+        setRegistrationRequests(
+          registrationSnapshot.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .filter(r => r.status === "pending")
+        );
+      }
     } catch (e) {
       setError("Could not load team data: " + e.message);
     }
@@ -216,29 +396,7 @@ export default function App() {
     }
   }, [user, profile]);
 
-  async function login(e) {
-    e.preventDefault();
-    setError("");
-    setLoading(true);
-
-    try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
-    } catch (e) {
-      setError(e.code || e.message || "Login failed.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function logout() {
-    try {
-      await signOut(auth);
-      setPassword("");
-      setProfile(null);
-    } catch (e) {
-      setError(e.message);
-    }
-  }
+  // ATHLETE FUNCTIONS
 
   function getAthleteEvents(athlete) {
     if (Array.isArray(athlete.events) && athlete.events.length) {
@@ -256,9 +414,11 @@ export default function App() {
 
   function openEditAthlete(athlete) {
     const events = getAthleteEvents(athlete);
+
     setEditingId(athlete.id);
     setAthleteForm({
       name: athlete.name || "",
+      email: athlete.email || "",
       birthDate: athlete.birthDate || "",
       gender: athlete.gender || "",
       ageGroup: athlete.ageGroup || "",
@@ -266,6 +426,7 @@ export default function App() {
       event2: events[1] || "",
       event3: events[2] || ""
     });
+
     setShowAthleteForm(true);
     setError("");
   }
@@ -301,6 +462,7 @@ export default function App() {
     try {
       const data = {
         name: athleteForm.name.trim(),
+        email: athleteForm.email.trim().toLowerCase(),
         birthDate: athleteForm.birthDate,
         gender: athleteForm.gender,
         ageGroup: athleteForm.ageGroup,
@@ -331,7 +493,10 @@ export default function App() {
 
   async function removeAthlete(athlete) {
     if (profile?.role !== "coach") return;
-    if (!window.confirm(`Delete ${athlete.name}? This cannot be undone.`)) return;
+
+    if (!window.confirm(`Delete ${athlete.name}? This cannot be undone.`)) {
+      return;
+    }
 
     try {
       await deleteDoc(doc(db, "athletes", athlete.id));
@@ -348,6 +513,7 @@ export default function App() {
 
   function eventSelect(field, label, required = false) {
     const currentValue = athleteForm[field];
+
     const otherValues = [
       athleteForm.event1,
       athleteForm.event2,
@@ -365,11 +531,14 @@ export default function App() {
           <option value="">
             {required ? "Select event" : "No event selected"}
           </option>
+
           {eventOptions.map(event => (
             <option
               key={event}
               value={event}
-              disabled={event !== currentValue && otherValues.includes(event)}
+              disabled={
+                event !== currentValue && otherValues.includes(event)
+              }
             >
               {event}
             </option>
@@ -378,6 +547,119 @@ export default function App() {
       </label>
     );
   }
+
+  // REGISTRATION APPROVAL
+
+  async function approveRegistration(request) {
+    if (profile?.role !== "coach") return;
+
+    const athleteId = approvalSelections[request.uid];
+
+    if (!athleteId) {
+      setError("Please select the correct athlete profile first.");
+      return;
+    }
+
+    const athlete = athletes.find(a => a.id === athleteId);
+
+    if (!athlete) {
+      setError("Athlete profile not found. Refresh the team data.");
+      return;
+    }
+
+    if (athlete.accountUid && athlete.accountUid !== request.uid) {
+      setError("This athlete profile is already linked to another account.");
+      return;
+    }
+
+    if (athletes.length > 20) {
+      setError("Maximum team size reached.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Approve ${request.name} and link the account to ${athlete.name}?`
+    );
+
+    if (!confirmed) return;
+
+    setError("");
+
+    try {
+      const batch = writeBatch(db);
+
+      batch.set(
+        doc(db, "users", request.uid),
+        {
+          role: "athlete",
+          name: athlete.name,
+          email: request.email,
+          athleteId: athlete.id,
+          approved: true,
+          createdAt: serverTimestamp()
+        }
+      );
+
+      batch.update(
+        doc(db, "athletes", athlete.id),
+        {
+          accountUid: request.uid,
+          accountEmail: request.email,
+          updatedAt: serverTimestamp()
+        }
+      );
+
+      batch.update(
+        doc(db, "registrationRequests", request.uid),
+        {
+          status: "approved",
+          reviewedAt: serverTimestamp(),
+          reviewedBy: user.uid
+        }
+      );
+
+      await batch.commit();
+
+      setApprovalSelections(previous => {
+        const next = { ...previous };
+        delete next[request.uid];
+        return next;
+      });
+
+      alert(`${request.name} has been approved and linked successfully.`);
+      await loadTeamData();
+    } catch (e) {
+      setError("Could not approve registration: " + e.message);
+    }
+  }
+
+  async function rejectRegistration(request) {
+    if (profile?.role !== "coach") return;
+
+    if (!window.confirm(`Reject registration from ${request.name}?`)) {
+      return;
+    }
+
+    setError("");
+
+    try {
+      await updateDoc(
+        doc(db, "registrationRequests", request.uid),
+        {
+          status: "rejected",
+          reviewedAt: serverTimestamp(),
+          reviewedBy: user.uid
+        }
+      );
+
+      await loadTeamData();
+      alert("Registration rejected.");
+    } catch (e) {
+      setError("Could not reject registration: " + e.message);
+    }
+  }
+
+  // PERFORMANCE RECORDS
 
   function openAddRecord() {
     setRecordForm(emptyRecord);
@@ -394,6 +676,7 @@ export default function App() {
     if (profile?.role !== "coach") return;
 
     const athlete = athletes.find(a => a.id === recordForm.athleteId);
+
     if (!athlete) {
       setError("Please select an athlete.");
       return;
@@ -409,9 +692,15 @@ export default function App() {
       return;
     }
 
-    const newValue = parsePerformanceResult(recordForm.result, recordForm.event);
+    const newValue = parsePerformanceResult(
+      recordForm.result,
+      recordForm.event
+    );
+
     if (!Number.isFinite(newValue) || newValue <= 0) {
-      setError("Invalid result. Running: 12.345 or 01:02.345. Field events: 5.20.");
+      setError(
+        "Invalid result. Running: 12.345 or 01:02.345. Field events: 5.20."
+      );
       return;
     }
 
@@ -427,9 +716,10 @@ export default function App() {
       );
 
       const comparableRecords = previousSnapshot.docs
-        .map(recordDoc => ({ id: recordDoc.id, ...recordDoc.data() }))
+        .map(d => ({ id: d.id, ...d.data() }))
         .filter(record => {
           const oldTimingType = record.timingType || "Electronic";
+
           return (
             record.event === recordForm.event &&
             oldTimingType === recordForm.timingType
@@ -443,7 +733,8 @@ export default function App() {
           )
         }))
         .filter(record =>
-          Number.isFinite(record.numericResult) && record.numericResult > 0
+          Number.isFinite(record.numericResult) &&
+          record.numericResult > 0
         );
 
       const lowerIsBetter = runningEvents.includes(recordForm.event);
@@ -462,7 +753,9 @@ export default function App() {
 
       const isNewPersonalBest =
         currentBest === null ||
-        (lowerIsBetter ? newValue < currentBest : newValue > currentBest);
+        (lowerIsBetter
+          ? newValue < currentBest
+          : newValue > currentBest);
 
       const batch = writeBatch(db);
       const newRecordRef = doc(collection(db, "performanceRecords"));
@@ -485,13 +778,15 @@ export default function App() {
         comparableRecords
           .filter(record => record.personalBest === true)
           .forEach(record => {
-            batch.update(doc(db, "performanceRecords", record.id), {
-              personalBest: false
-            });
+            batch.update(
+              doc(db, "performanceRecords", record.id),
+              { personalBest: false }
+            );
           });
       }
 
       await batch.commit();
+
       setShowRecordForm(false);
       setRecordForm(emptyRecord);
       await loadTeamData();
@@ -521,7 +816,7 @@ export default function App() {
     }
   }
 
-  // TRAINING CALENDAR FUNCTIONS
+  // TRAINING CALENDAR
 
   function openAddTraining() {
     setEditingTrainingId(null);
@@ -535,6 +830,7 @@ export default function App() {
 
   function openEditTraining(training) {
     setEditingTrainingId(training.id);
+
     setTrainingForm({
       date: training.date || "",
       time: training.time || "",
@@ -546,6 +842,7 @@ export default function App() {
       cooldown: training.cooldown || "",
       notes: training.notes || ""
     });
+
     setShowTrainingForm(true);
     setError("");
   }
@@ -660,6 +957,7 @@ export default function App() {
       cooldown: template.cooldown || "",
       notes: template.notes || previous.notes
     }));
+
     setError("");
   }
 
@@ -675,6 +973,8 @@ export default function App() {
     }
   }
 
+  // BASIC SCREENS
+
   if (!firebaseReady) {
     return (
       <main className="center">
@@ -687,6 +987,8 @@ export default function App() {
     );
   }
 
+  // LOGIN AND SIGN UP
+
   if (!user) {
     return (
       <main className="center">
@@ -694,54 +996,203 @@ export default function App() {
           <div className="brand">
             <Activity /> TEAM <b>TraJectory</b>
           </div>
+
           <small>GRASSROOTS TRACK & FIELD</small>
-          <h1>Welcome back</h1>
-          <p>Sign in to your team account.</p>
 
-          <form onSubmit={login}>
-            <label>
-              Email address
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-              />
-            </label>
+          {authMode === "login" ? (
+            <>
+              <h1>Welcome back</h1>
+              <p>Sign in to your team account.</p>
 
-            <label>
-              Password
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-              />
-            </label>
+              <form onSubmit={login}>
+                <label>
+                  Gmail Address
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={e => setEmail(e.target.value)}
+                    placeholder="yourname@gmail.com"
+                  />
+                </label>
 
-            {error && <p className="error">{error}</p>}
-            <button disabled={loading}>
-              {loading ? "Signing in..." : "Sign in"}
-            </button>
-          </form>
+                <label>
+                  Password
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                  />
+                </label>
 
-          <p className="tiny">
-            Accounts are created and managed by the Coach.
-          </p>
+                {error && <p className="error">{error}</p>}
+
+                <button disabled={loading}>
+                  {loading ? "Signing in..." : "Sign in"}
+                </button>
+              </form>
+
+              <p className="tiny">
+                Don't have an account yet?
+              </p>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("register");
+                  setError("");
+                }}
+              >
+                <UserPlus size={17} /> Create Athlete Account
+              </button>
+            </>
+          ) : (
+            <>
+              <h1>Create Athlete Account</h1>
+              <p>Register using your own Gmail address.</p>
+
+              <form onSubmit={register}>
+                <label>
+                  Full Name *
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={e => setFullName(e.target.value)}
+                    placeholder="Your complete name"
+                  />
+                </label>
+
+                <label>
+                  Gmail Address *
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={e => setEmail(e.target.value)}
+                    placeholder="yourname@gmail.com"
+                  />
+                </label>
+
+                <label>
+                  Password *
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                    placeholder="At least 6 characters"
+                  />
+                </label>
+
+                <label>
+                  Confirm Password *
+                  <input
+                    type="password"
+                    required
+                    value={confirmPassword}
+                    onChange={e => setConfirmPassword(e.target.value)}
+                    placeholder="Enter password again"
+                  />
+                </label>
+
+                {error && <p className="error">{error}</p>}
+
+                <button disabled={loading}>
+                  {loading ? "Creating account..." : "Submit Registration"}
+                </button>
+              </form>
+
+              <p className="tiny">
+                Your account will need Coach approval before you can access
+                the team dashboard.
+              </p>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("login");
+                  setError("");
+                }}
+              >
+                Back to Sign In
+              </button>
+            </>
+          )}
         </section>
       </main>
     );
   }
 
+  // PENDING / REJECTED / UNAPPROVED ACCOUNT
+
   if (!profile) {
+    const rejected = registrationRequest?.status === "rejected";
+    const pending = registrationRequest?.status === "pending";
+
     return (
       <main className="center">
         <section className="card">
           <ShieldCheck />
-          <h1>Account setup pending</h1>
-          <p>Your team role has not been assigned correctly.</p>
+
+          {pending ? (
+            <>
+              <h1>Pending Coach Approval</h1>
+              <p>
+                Your registration has been submitted successfully.
+              </p>
+              <p>
+                <b>Name:</b> {registrationRequest.name}
+              </p>
+              <p>
+                <b>Gmail:</b> {registrationRequest.email}
+              </p>
+              <p className="notice">
+                Please wait for Coach to review and approve your account.
+              </p>
+            </>
+          ) : rejected ? (
+            <>
+              <AlertCircle />
+              <h1>Registration Not Approved</h1>
+              <p>
+                Your registration was not approved. Please contact your Coach
+                for assistance.
+              </p>
+            </>
+          ) : (
+            <>
+              <h1>Account Setup Pending</h1>
+              <p>
+                Your account does not have an approved team profile yet.
+              </p>
+            </>
+          )}
+
           {error && <p className="error">{error}</p>}
-          <button onClick={logout}>Sign out</button>
+
+          <button type="button" onClick={refreshAccountStatus}>
+            <Activity size={17} /> Check Approval Status
+          </button>
+
+          <button type="button" onClick={logout}>
+            <LogOut size={17} /> Sign Out
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  if (profile.role === "athlete" && profile.approved !== true) {
+    return (
+      <main className="center">
+        <section className="card">
+          <ShieldCheck />
+          <h1>Account Not Approved</h1>
+          <p>Please contact your Coach.</p>
+          <button onClick={logout}>Sign Out</button>
         </section>
       </main>
     );
@@ -754,7 +1205,8 @@ export default function App() {
     athletes: "Athlete Management",
     records: "Performance Records",
     training: "Training Calendar",
-    requests: "Absence Requests"
+    requests: "Absence Requests",
+    approvals: "Athlete Registrations"
   };
 
   const ageGroupOptions = [
@@ -768,10 +1220,13 @@ export default function App() {
     .filter(record => {
       const athlete = athletes.find(a => a.id === record.athleteId);
       const ageGroup = record.ageGroup || athlete?.ageGroup || "";
+
       const matchesAge =
         recordAgeFilter === "All" || ageGroup === recordAgeFilter;
+
       const matchesEvent =
         recordEventFilter === "All" || record.event === recordEventFilter;
+
       return matchesAge && matchesEvent;
     })
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -790,12 +1245,15 @@ export default function App() {
     training => training.date === selectedTrainingDate
   );
 
+  // MAIN APP
+
   return (
     <div className="shell">
       <aside>
         <div className="brand">
           <Activity /> Tra<b>Jectory</b>
         </div>
+
         <small>GRASSROOTS</small>
 
         <nav>
@@ -804,7 +1262,10 @@ export default function App() {
             ["athletes", "Athletes", Users],
             ["records", "Performance records", Clock3],
             ["training", "Training Calendar", CalendarDays],
-            ["requests", "Absence requests", CalendarDays]
+            ["requests", "Absence requests", CalendarDays],
+            ...(coach
+              ? [["approvals", "Athlete Registrations", UserPlus]]
+              : [])
           ].map(([id, label, Icon]) => (
             <button
               className={tab === id ? "active" : ""}
@@ -813,6 +1274,9 @@ export default function App() {
             >
               <Icon size={18} />
               {label}
+              {id === "approvals" && registrationRequests.length > 0 && (
+                <b>{registrationRequests.length}</b>
+              )}
             </button>
           ))}
         </nav>
@@ -830,7 +1294,7 @@ export default function App() {
         <header>
           <div>
             <small>TEAM MANAGEMENT</small>
-            <h1>{titles[tab]}</h1>
+            <h1>{titles[tab] || "Dashboard"}</h1>
           </div>
           <span>{coach ? "COACH" : "ATHLETE"}</span>
         </header>
@@ -843,9 +1307,11 @@ export default function App() {
 
         {!coach && (
           <p className="notice">
-            Athlete view is being prepared. Training schedules are being loaded.
+            Welcome to Team TraJectory Grassroots!
           </p>
         )}
+
+        {/* OVERVIEW */}
 
         {tab === "overview" && (
           <>
@@ -855,18 +1321,31 @@ export default function App() {
                 <small>Athletes</small>
                 <b>{athletes.length} / 20</b>
               </article>
+
               <article>
                 <Clock3 />
                 <small>Performance records</small>
                 <b>{records.length}</b>
               </article>
+
               <article>
                 <CalendarDays />
-                <small>Pending requests</small>
+                <small>Pending absence requests</small>
                 <b>
-                  {requests.filter(item => item.status === "Pending").length}
+                  {requests.filter(
+                    item =>
+                      String(item.status || "").toLowerCase() === "pending"
+                  ).length}
                 </b>
               </article>
+
+              {coach && (
+                <article>
+                  <UserPlus />
+                  <small>Pending registrations</small>
+                  <b>{registrationRequests.length}</b>
+                </article>
+              )}
             </div>
 
             <section className="panel">
@@ -875,6 +1354,14 @@ export default function App() {
                 Manage athlete profiles, track performance,
                 and review attendance requests from one place.
               </p>
+
+              {coach && (
+                <button onClick={() => setTab("approvals")}>
+                  <UserPlus size={17} /> Review Athlete Registrations
+                  {registrationRequests.length > 0 &&
+                    ` (${registrationRequests.length})`}
+                </button>
+              )}
             </section>
 
             <section className="panel">
@@ -883,12 +1370,17 @@ export default function App() {
                   <h2>Today's Training</h2>
                   <p>{new Date().toLocaleDateString()}</p>
                 </div>
+
                 {coach && (
-                  <button onClick={() => {
-                    setSelectedTrainingDate(new Date().toLocaleDateString("en-CA"));
-                    openAddTraining();
-                    setTab("training");
-                  }}>
+                  <button
+                    onClick={() => {
+                      setSelectedTrainingDate(
+                        new Date().toLocaleDateString("en-CA")
+                      );
+                      openAddTraining();
+                      setTab("training");
+                    }}
+                  >
                     <Plus size={17} /> Add Training
                   </button>
                 )}
@@ -916,6 +1408,87 @@ export default function App() {
           </>
         )}
 
+        {/* ATHLETE REGISTRATIONS */}
+
+        {tab === "approvals" && coach && (
+          <section className="panel">
+            <div className="line">
+              <div>
+                <h2>Pending Athlete Registrations</h2>
+                <p>
+                  Review the name and Gmail, then select the correct
+                  athlete profile before approving.
+                </p>
+              </div>
+
+              <button type="button" onClick={loadTeamData}>
+                Refresh
+              </button>
+            </div>
+
+            {registrationRequests.length === 0 ? (
+              <p>No pending registrations.</p>
+            ) : (
+              registrationRequests.map(request => (
+                <div className="panel" key={request.uid}>
+                  <h3>{request.name}</h3>
+                  <p>{request.email}</p>
+                  <p>
+                    <span className="notice">Pending Approval</span>
+                  </p>
+
+                  <label>
+                    Select matching athlete profile *
+                    <select
+                      value={approvalSelections[request.uid] || ""}
+                      onChange={e =>
+                        setApprovalSelections(previous => ({
+                          ...previous,
+                          [request.uid]: e.target.value
+                        }))
+                      }
+                    >
+                      <option value="">Choose athlete profile</option>
+
+                      {athletes.map(athlete => (
+                        <option
+                          key={athlete.id}
+                          value={athlete.id}
+                          disabled={
+                            Boolean(athlete.accountUid) &&
+                            athlete.accountUid !== request.uid
+                          }
+                        >
+                          {athlete.name}
+                          {athlete.accountUid ? " (Already linked)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="line">
+                    <button
+                      type="button"
+                      onClick={() => approveRegistration(request)}
+                    >
+                      <CheckCircle size={17} /> Approve
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => rejectRegistration(request)}
+                    >
+                      <X size={17} /> Reject
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </section>
+        )}
+
+        {/* ATHLETES */}
+
         {tab === "athletes" && (
           <section className="panel">
             <div className="line">
@@ -923,18 +1496,25 @@ export default function App() {
                 <h2>Team Roster</h2>
                 <p>{athletes.length} of 20 athletes</p>
               </div>
+
               {coach && (
-                <button onClick={openAddAthlete} disabled={athletes.length >= 20}>
+                <button
+                  onClick={openAddAthlete}
+                  disabled={athletes.length >= 20}
+                >
                   <Plus size={17} /> Add Athlete
                 </button>
               )}
             </div>
 
-            {showAthleteForm && (
+            {showAthleteForm && coach && (
               <form onSubmit={saveAthlete} className="athlete-form">
                 <div className="line">
                   <h2>{editingId ? "Edit Athlete" : "New Athlete"}</h2>
-                  <button type="button" onClick={() => setShowAthleteForm(false)}>
+                  <button
+                    type="button"
+                    onClick={() => setShowAthleteForm(false)}
+                  >
                     <X size={17} />
                   </button>
                 </div>
@@ -945,9 +1525,27 @@ export default function App() {
                     required
                     value={athleteForm.name}
                     onChange={e =>
-                      setAthleteForm({ ...athleteForm, name: e.target.value })
+                      setAthleteForm({
+                        ...athleteForm,
+                        name: e.target.value
+                      })
                     }
                     placeholder="Athlete full name"
+                  />
+                </label>
+
+                <label>
+                  Gmail Address
+                  <input
+                    type="email"
+                    value={athleteForm.email}
+                    onChange={e =>
+                      setAthleteForm({
+                        ...athleteForm,
+                        email: e.target.value
+                      })
+                    }
+                    placeholder="Optional Gmail address"
                   />
                 </label>
 
@@ -957,7 +1555,10 @@ export default function App() {
                     type="date"
                     value={athleteForm.birthDate}
                     onChange={e =>
-                      setAthleteForm({ ...athleteForm, birthDate: e.target.value })
+                      setAthleteForm({
+                        ...athleteForm,
+                        birthDate: e.target.value
+                      })
                     }
                   />
                 </label>
@@ -967,7 +1568,10 @@ export default function App() {
                   <select
                     value={athleteForm.gender}
                     onChange={e =>
-                      setAthleteForm({ ...athleteForm, gender: e.target.value })
+                      setAthleteForm({
+                        ...athleteForm,
+                        gender: e.target.value
+                      })
                     }
                   >
                     <option value="">Select gender</option>
@@ -981,7 +1585,10 @@ export default function App() {
                   <select
                     value={athleteForm.ageGroup}
                     onChange={e =>
-                      setAthleteForm({ ...athleteForm, ageGroup: e.target.value })
+                      setAthleteForm({
+                        ...athleteForm,
+                        ageGroup: e.target.value
+                      })
                     }
                   >
                     <option value="">Select age group</option>
@@ -995,6 +1602,7 @@ export default function App() {
 
                 <h3>Choose Athlete Events</h3>
                 <p>Select up to 3 different events.</p>
+
                 {eventSelect("event1", "Event 1", true)}
                 {eventSelect("event2", "Event 2")}
                 {eventSelect("event3", "Event 3")}
@@ -1017,9 +1625,21 @@ export default function App() {
                       {getAthleteEvents(athlete).join(", ") || "No event"}
                     </p>
                     <small>
-                      {athlete.gender || "—"} · {athlete.birthDate || "No birthday"}
+                      {athlete.gender || "—"} ·{" "}
+                      {athlete.birthDate || "No birthday"}
                     </small>
+
+                    {athlete.email && (
+                      <small>Gmail: {athlete.email}</small>
+                    )}
+
+                    {athlete.accountUid && (
+                      <small>
+                        <CheckCircle size={13} /> Account linked
+                      </small>
+                    )}
                   </div>
+
                   {coach && (
                     <div>
                       <button
@@ -1029,6 +1649,7 @@ export default function App() {
                       >
                         <Pencil size={17} />
                       </button>
+
                       <button
                         type="button"
                         onClick={() => removeAthlete(athlete)}
@@ -1044,6 +1665,8 @@ export default function App() {
           </section>
         )}
 
+        {/* PERFORMANCE RECORDS */}
+
         {tab === "records" && (
           <section className="panel">
             <div className="line">
@@ -1051,18 +1674,25 @@ export default function App() {
                 <h2>Performance Records</h2>
                 <p>Competition results and automatic personal bests</p>
               </div>
+
               {coach && (
-                <button onClick={openAddRecord} disabled={athletes.length === 0}>
+                <button
+                  onClick={openAddRecord}
+                  disabled={athletes.length === 0}
+                >
                   <Plus size={17} /> Add Record
                 </button>
               )}
             </div>
 
-            {showRecordForm && (
+            {showRecordForm && coach && (
               <form onSubmit={saveRecord} className="athlete-form">
                 <div className="line">
                   <h2>New Performance Record</h2>
-                  <button type="button" onClick={() => setShowRecordForm(false)}>
+                  <button
+                    type="button"
+                    onClick={() => setShowRecordForm(false)}
+                  >
                     <X size={17} />
                   </button>
                 </div>
@@ -1073,16 +1703,25 @@ export default function App() {
                     required
                     value={recordForm.athleteId}
                     onChange={e => {
-                      const athlete = athletes.find(a => a.id === e.target.value);
-                      const events = athlete ? getAthleteEvents(athlete) : [];
+                      const athlete = athletes.find(
+                        a => a.id === e.target.value
+                      );
+
+                      const events = athlete
+                        ? getAthleteEvents(athlete)
+                        : [];
+
                       setRecordForm(previous => ({
                         ...previous,
                         athleteId: e.target.value,
-                        event: events.includes(previous.event) ? previous.event : ""
+                        event: events.includes(previous.event)
+                          ? previous.event
+                          : ""
                       }));
                     }}
                   >
                     <option value="">Select athlete</option>
+
                     {athletes.map(athlete => (
                       <option key={athlete.id} value={athlete.id}>
                         {athlete.name}
@@ -1096,15 +1735,26 @@ export default function App() {
                   <select
                     required
                     value={recordForm.event}
-                    onChange={e => updateRecordField("event", e.target.value)}
+                    onChange={e =>
+                      updateRecordField("event", e.target.value)
+                    }
                     disabled={!recordForm.athleteId}
                   >
                     <option value="">Select event</option>
-                    {(athletes.find(a => a.id === recordForm.athleteId)
-                      ? getAthleteEvents(athletes.find(a => a.id === recordForm.athleteId))
+
+                    {(athletes.find(
+                      a => a.id === recordForm.athleteId
+                    )
+                      ? getAthleteEvents(
+                          athletes.find(
+                            a => a.id === recordForm.athleteId
+                          )
+                        )
                       : []
                     ).map(event => (
-                      <option key={event} value={event}>{event}</option>
+                      <option key={event} value={event}>
+                        {event}
+                      </option>
                     ))}
                   </select>
                 </label>
@@ -1113,7 +1763,9 @@ export default function App() {
                   Competition name
                   <input
                     value={recordForm.competition}
-                    onChange={e => updateRecordField("competition", e.target.value)}
+                    onChange={e =>
+                      updateRecordField("competition", e.target.value)
+                    }
                     placeholder="e.g. Malolos City Meet"
                   />
                 </label>
@@ -1124,7 +1776,9 @@ export default function App() {
                     type="date"
                     required
                     value={recordForm.date}
-                    onChange={e => updateRecordField("date", e.target.value)}
+                    onChange={e =>
+                      updateRecordField("date", e.target.value)
+                    }
                   />
                 </label>
 
@@ -1135,13 +1789,16 @@ export default function App() {
                     type="text"
                     inputMode="decimal"
                     value={recordForm.result}
-                    onChange={e => updateRecordField("result", e.target.value)}
+                    onChange={e =>
+                      updateRecordField("result", e.target.value)
+                    }
                     placeholder={
                       runningEvents.includes(recordForm.event)
                         ? "e.g. 12.345 or 01:02.345"
                         : "e.g. 5.20 or 10.50"
                     }
                   />
+
                   <small>
                     {runningEvents.includes(recordForm.event)
                       ? "Running: SS.mmm or MM:SS.mmm."
@@ -1153,30 +1810,39 @@ export default function App() {
                   Timing type
                   <select
                     value={recordForm.timingType}
-                    onChange={e => updateRecordField("timingType", e.target.value)}
+                    onChange={e =>
+                      updateRecordField("timingType", e.target.value)
+                    }
                   >
                     <option value="Electronic">Electronic Time (FAT)</option>
                     <option value="Hand Time">Hand Time</option>
-                    <option value="Distance Measurement">Distance Measurement</option>
+                    <option value="Distance Measurement">
+                      Distance Measurement
+                    </option>
                   </select>
                 </label>
 
                 <p className="tiny">
                   Personal Best will be calculated automatically when you save.
                 </p>
+
                 <button type="submit" disabled={savingRecord}>
-                  {savingRecord ? "Checking PB and saving..." : "Save Performance Record"}
+                  {savingRecord
+                    ? "Checking PB and saving..."
+                    : "Save Performance Record"}
                 </button>
               </form>
             )}
 
-            <div style={{
-              display: "flex",
-              flexWrap: "wrap",
-              gap: "12px",
-              margin: "20px 0",
-              alignItems: "end"
-            }}>
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "12px",
+                margin: "20px 0",
+                alignItems: "end"
+              }}
+            >
               <label>
                 Age Group
                 <select
@@ -1184,8 +1850,11 @@ export default function App() {
                   onChange={e => setRecordAgeFilter(e.target.value)}
                 >
                   <option value="All">All Age Groups</option>
+
                   {ageGroupOptions.map(age => (
-                    <option key={age} value={age}>{age}</option>
+                    <option key={age} value={age}>
+                      {age}
+                    </option>
                   ))}
                 </select>
               </label>
@@ -1197,8 +1866,11 @@ export default function App() {
                   onChange={e => setRecordEventFilter(e.target.value)}
                 >
                   <option value="All">All Events</option>
+
                   {eventOptions.map(event => (
-                    <option key={event} value={event}>{event}</option>
+                    <option key={event} value={event}>
+                      {event}
+                    </option>
                   ))}
                 </select>
               </label>
@@ -1218,57 +1890,89 @@ export default function App() {
               {filteredRecords.length === 0 ? (
                 <p>No performance records found for this selection.</p>
               ) : (
-                <table style={{
-                  width: "100%",
-                  borderCollapse: "collapse",
-                  textAlign: "left",
-                  minWidth: "850px"
-                }}>
+                <table
+                  style={{
+                    width: "100%",
+                    borderCollapse: "collapse",
+                    textAlign: "left",
+                    minWidth: "850px"
+                  }}
+                >
                   <thead>
                     <tr>
                       {[
-                        "Athlete", "Age Group", "Event", "Competition",
-                        "Date", "Time / Result", "Timing", "PB", "Action"
+                        "Athlete",
+                        "Age Group",
+                        "Event",
+                        "Competition",
+                        "Date",
+                        "Time / Result",
+                        "Timing",
+                        "PB",
+                        "Action"
                       ].map(heading => (
-                        <th key={heading} style={{
-                          padding: "12px",
-                          borderBottom: "2px solid #ddd",
-                          whiteSpace: "nowrap"
-                        }}>
+                        <th
+                          key={heading}
+                          style={{
+                            padding: "12px",
+                            borderBottom: "2px solid #ddd",
+                            whiteSpace: "nowrap"
+                          }}
+                        >
                           {heading}
                         </th>
                       ))}
                     </tr>
                   </thead>
+
                   <tbody>
                     {filteredRecords.map(record => {
-                      const athlete = athletes.find(a => a.id === record.athleteId);
+                      const athlete = athletes.find(
+                        a => a.id === record.athleteId
+                      );
+
                       return (
                         <tr key={record.id}>
                           <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
-                            <b>{record.athleteName || athlete?.name || "Athlete"}</b>
+                            <b>
+                              {record.athleteName ||
+                                athlete?.name ||
+                                "Athlete"}
+                            </b>
                           </td>
+
                           <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {record.ageGroup || athlete?.ageGroup || "—"}
                           </td>
+
                           <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {record.event || "—"}
                           </td>
+
                           <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {record.competition || "—"}
                           </td>
+
                           <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {record.date || "—"}
                           </td>
+
                           <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             <b>{record.result || record.time || "—"}</b>
                           </td>
+
                           <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {record.timingType || "—"}
                           </td>
+
                           <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
-                            {record.personalBest ? <span><Trophy size={15} /> PB</span> : "—"}
+                            {record.personalBest ? (
+                              <span>
+                                <Trophy size={15} /> PB
+                              </span>
+                            ) : "—"}
                           </td>
+
                           <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {coach && (
                               <button
@@ -1287,9 +1991,15 @@ export default function App() {
                 </table>
               )}
             </div>
-            <p>Showing {filteredRecords.length} of {records.length} performance records.</p>
+
+            <p>
+              Showing {filteredRecords.length} of {records.length} performance
+              records.
+            </p>
           </section>
         )}
+
+        {/* TRAINING CALENDAR */}
 
         {tab === "training" && (
           <section className="panel">
@@ -1298,6 +2008,7 @@ export default function App() {
                 <h2>Training Calendar</h2>
                 <p>Manage daily training programs and workouts.</p>
               </div>
+
               {coach && (
                 <button onClick={openAddTraining}>
                   <Plus size={17} /> Add Training
@@ -1317,7 +2028,10 @@ export default function App() {
             {showTrainingForm && coach && (
               <form onSubmit={saveTraining} className="athlete-form">
                 <div className="line">
-                  <h2>{editingTrainingId ? "Edit Training" : "Create Training"}</h2>
+                  <h2>
+                    {editingTrainingId ? "Edit Training" : "Create Training"}
+                  </h2>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -1335,7 +2049,9 @@ export default function App() {
                     type="date"
                     required
                     value={trainingForm.date}
-                    onChange={e => updateTrainingField("date", e.target.value)}
+                    onChange={e =>
+                      updateTrainingField("date", e.target.value)
+                    }
                   />
                 </label>
 
@@ -1344,7 +2060,9 @@ export default function App() {
                   <input
                     type="time"
                     value={trainingForm.time}
-                    onChange={e => updateTrainingField("time", e.target.value)}
+                    onChange={e =>
+                      updateTrainingField("time", e.target.value)
+                    }
                   />
                 </label>
 
@@ -1352,7 +2070,9 @@ export default function App() {
                   Location
                   <input
                     value={trainingForm.location}
-                    onChange={e => updateTrainingField("location", e.target.value)}
+                    onChange={e =>
+                      updateTrainingField("location", e.target.value)
+                    }
                     placeholder="Training venue"
                   />
                 </label>
@@ -1362,10 +2082,14 @@ export default function App() {
                   <select
                     required
                     value={trainingForm.program}
-                    onChange={e => updateTrainingField("program", e.target.value)}
+                    onChange={e =>
+                      updateTrainingField("program", e.target.value)
+                    }
                   >
                     {trainingPrograms.map(program => (
-                      <option key={program} value={program}>{program}</option>
+                      <option key={program} value={program}>
+                        {program}
+                      </option>
                     ))}
                   </select>
                 </label>
@@ -1375,7 +2099,9 @@ export default function App() {
                   <textarea
                     rows="3"
                     value={trainingForm.workout}
-                    onChange={e => updateTrainingField("workout", e.target.value)}
+                    onChange={e =>
+                      updateTrainingField("workout", e.target.value)
+                    }
                     placeholder="Example: 1km x 5"
                   />
                 </label>
@@ -1384,7 +2110,9 @@ export default function App() {
                   Rest Interval
                   <input
                     value={trainingForm.restInterval}
-                    onChange={e => updateTrainingField("restInterval", e.target.value)}
+                    onChange={e =>
+                      updateTrainingField("restInterval", e.target.value)
+                    }
                     placeholder="Example: 2 minutes"
                   />
                 </label>
@@ -1394,7 +2122,9 @@ export default function App() {
                   <textarea
                     rows="2"
                     value={trainingForm.warmup}
-                    onChange={e => updateTrainingField("warmup", e.target.value)}
+                    onChange={e =>
+                      updateTrainingField("warmup", e.target.value)
+                    }
                     placeholder="Example: 10 minutes easy jog and drills"
                   />
                 </label>
@@ -1404,7 +2134,9 @@ export default function App() {
                   <textarea
                     rows="2"
                     value={trainingForm.cooldown}
-                    onChange={e => updateTrainingField("cooldown", e.target.value)}
+                    onChange={e =>
+                      updateTrainingField("cooldown", e.target.value)
+                    }
                     placeholder="Example: 10 minutes easy jog and stretching"
                   />
                 </label>
@@ -1414,7 +2146,9 @@ export default function App() {
                   <textarea
                     rows="3"
                     value={trainingForm.notes}
-                    onChange={e => updateTrainingField("notes", e.target.value)}
+                    onChange={e =>
+                      updateTrainingField("notes", e.target.value)
+                    }
                     placeholder="Instructions for athletes"
                   />
                 </label>
@@ -1430,7 +2164,9 @@ export default function App() {
                   disabled={savingTemplate}
                 >
                   <Copy size={17} />
-                  {savingTemplate ? "Saving Template..." : "Save as Workout Template"}
+                  {savingTemplate
+                    ? "Saving Template..."
+                    : "Save as Workout Template"}
                 </button>
               </form>
             )}
@@ -1449,6 +2185,7 @@ export default function App() {
                       <p>{template.workout}</p>
                       <small>{template.program}</small>
                     </div>
+
                     {coach && (
                       <div>
                         <button
@@ -1462,12 +2199,14 @@ export default function App() {
                               });
                               setShowTrainingForm(true);
                             }
+
                             useTemplate(template);
                           }}
                           title="Use template"
                         >
                           <Copy size={17} />
                         </button>
+
                         <button
                           type="button"
                           onClick={() => removeTemplate(template)}
@@ -1494,9 +2233,11 @@ export default function App() {
                       <div>
                         <h2>{training.program}</h2>
                         <p>
-                          <Clock3 size={15} /> {training.time || "Time not set"}
+                          <Clock3 size={15} />{" "}
+                          {training.time || "Time not set"}
                         </p>
                       </div>
+
                       {coach && (
                         <div>
                           <button
@@ -1506,6 +2247,7 @@ export default function App() {
                           >
                             <Pencil size={17} />
                           </button>
+
                           <button
                             type="button"
                             onClick={() => removeTraining(training)}
@@ -1517,12 +2259,29 @@ export default function App() {
                       )}
                     </div>
 
-                    <h3>{training.workout || "Workout details not added"}</h3>
-                    <p>Location: {training.location || "Not specified"}</p>
-                    {training.restInterval && <p>Rest Interval: {training.restInterval}</p>}
-                    {training.warmup && <p>Warm-up: {training.warmup}</p>}
-                    {training.cooldown && <p>Cool-down: {training.cooldown}</p>}
-                    {training.notes && <p>Coach's Notes: {training.notes}</p>}
+                    <h3>
+                      {training.workout || "Workout details not added"}
+                    </h3>
+
+                    <p>
+                      Location: {training.location || "Not specified"}
+                    </p>
+
+                    {training.restInterval && (
+                      <p>Rest Interval: {training.restInterval}</p>
+                    )}
+
+                    {training.warmup && (
+                      <p>Warm-up: {training.warmup}</p>
+                    )}
+
+                    {training.cooldown && (
+                      <p>Cool-down: {training.cooldown}</p>
+                    )}
+
+                    {training.notes && (
+                      <p>Coach's Notes: {training.notes}</p>
+                    )}
                   </article>
                 ))
               )}
@@ -1530,6 +2289,7 @@ export default function App() {
 
             <div className="panel">
               <h2>All Scheduled Trainings</h2>
+
               {sortedTrainings.length === 0 ? (
                 <p>No training schedules yet.</p>
               ) : (
@@ -1539,9 +2299,12 @@ export default function App() {
                       <b>{training.date} · {training.program}</b>
                       <p>{training.workout || "No workout details"}</p>
                     </div>
+
                     <button
                       type="button"
-                      onClick={() => setSelectedTrainingDate(training.date)}
+                      onClick={() =>
+                        setSelectedTrainingDate(training.date)
+                      }
                     >
                       View
                     </button>
@@ -1552,9 +2315,12 @@ export default function App() {
           </section>
         )}
 
+        {/* ABSENCE REQUESTS */}
+
         {tab === "requests" && (
           <section className="panel">
             <h2>Absence Requests</h2>
+
             {requests.length === 0 ? (
               <p>No absence requests yet.</p>
             ) : (
