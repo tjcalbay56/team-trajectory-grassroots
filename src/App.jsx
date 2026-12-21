@@ -31,7 +31,10 @@ import {
   Pencil,
   Trash2,
   X,
-  Trophy
+  Trophy,
+  Dumbbell,
+  Save,
+  Copy
 } from "lucide-react";
 import { auth, db, firebaseReady } from "./firebase";
 
@@ -43,6 +46,19 @@ const eventOptions = [
 
 const runningEvents = [
   "100m", "200m", "400m", "800m", "1500m", "3000m"
+];
+
+const trainingPrograms = [
+  "Endurance",
+  "Speed Development",
+  "Speed Endurance",
+  "Acceleration",
+  "Strength & Conditioning",
+  "Agility",
+  "Plyometrics",
+  "Recovery / Active Recovery",
+  "Technical Training",
+  "Rest Day"
 ];
 
 const emptyAthlete = {
@@ -64,19 +80,27 @@ const emptyRecord = {
   timingType: "Electronic"
 };
 
-// Parse running times and field-event distances separately.
+const emptyTraining = {
+  date: new Date().toLocaleDateString("en-CA"),
+  time: "",
+  location: "",
+  program: "Endurance",
+  workout: "",
+  restInterval: "",
+  warmup: "",
+  cooldown: "",
+  notes: ""
+};
+
 function parsePerformanceResult(value, event = "") {
   const cleaned = String(value || "").trim().replace(/,/g, "");
-
   if (!cleaned) return NaN;
 
-  // Running events: SS.mmm or MM:SS.mmm
   if (runningEvents.includes(event)) {
     if (cleaned.includes(":")) {
       const match = cleaned.match(
         /^(\d+):(\d{1,2})(?:\.(\d{1,3}))?$/
       );
-
       if (!match) return NaN;
 
       const minutes = Number(match[1]);
@@ -86,26 +110,19 @@ function parsePerformanceResult(value, event = "") {
       );
 
       if (seconds >= 60) return NaN;
-
       return minutes * 60 + seconds + milliseconds / 1000;
     }
 
     const match = cleaned.match(/^(\d+)(?:\.(\d{1,3}))?$/);
-
     if (!match) return NaN;
 
-    const seconds = Number(match[1]);
-    const milliseconds = Number(
-      (match[2] || "0").padEnd(3, "0")
-    );
-
-    return seconds + milliseconds / 1000;
+    return Number(match[1]) +
+      Number((match[2] || "0").padEnd(3, "0")) / 1000;
   }
 
-  // Field events: distance or points, e.g. 5.20m or 10.50
-  const match = cleaned.match(/^(\d+)(?:\.(\d+))?\s*m?$/i);
-
-  if (!match) return NaN;
+  if (!/^(\d+)(?:\.(\d+))?\s*m?$/i.test(cleaned)) {
+    return NaN;
+  }
 
   return Number(cleaned.replace(/m$/i, "").trim());
 }
@@ -121,6 +138,8 @@ export default function App() {
   const [athletes, setAthletes] = useState([]);
   const [records, setRecords] = useState([]);
   const [requests, setRequests] = useState([]);
+  const [trainingSessions, setTrainingSessions] = useState([]);
+  const [workoutTemplates, setWorkoutTemplates] = useState([]);
 
   const [tab, setTab] = useState("overview");
 
@@ -136,6 +155,16 @@ export default function App() {
   const [recordAgeFilter, setRecordAgeFilter] = useState("All");
   const [recordEventFilter, setRecordEventFilter] = useState("All");
 
+  // Training states
+  const [showTrainingForm, setShowTrainingForm] = useState(false);
+  const [trainingForm, setTrainingForm] = useState(emptyTraining);
+  const [editingTrainingId, setEditingTrainingId] = useState(null);
+  const [savingTraining, setSavingTraining] = useState(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [selectedTrainingDate, setSelectedTrainingDate] = useState(
+    new Date().toLocaleDateString("en-CA")
+  );
+
   useEffect(() => {
     if (!auth || !db) return;
 
@@ -149,10 +178,7 @@ export default function App() {
           const snapshot = await getDoc(
             doc(db, "users", currentUser.uid)
           );
-
-          setProfile(
-            snapshot.exists() ? snapshot.data() : null
-          );
+          setProfile(snapshot.exists() ? snapshot.data() : null);
         } catch (e) {
           setError("Profile error: " + e.message);
         }
@@ -164,22 +190,20 @@ export default function App() {
     if (!db) return;
 
     try {
-      const [a, r, q] = await Promise.all([
+      const [a, r, q, t, templates] = await Promise.all([
         getDocs(query(collection(db, "athletes"), limit(20))),
         getDocs(query(collection(db, "performanceRecords"), limit(50))),
-        getDocs(query(collection(db, "absenceRequests"), limit(50)))
+        getDocs(query(collection(db, "absenceRequests"), limit(50))),
+        getDocs(query(collection(db, "trainingSessions"), limit(100))),
+        getDocs(query(collection(db, "workoutTemplates"), limit(100)))
       ]);
 
-      setAthletes(
-        a.docs.map(d => ({ id: d.id, ...d.data() }))
-      );
-
-      setRecords(
-        r.docs.map(d => ({ id: d.id, ...d.data() }))
-      );
-
-      setRequests(
-        q.docs.map(d => ({ id: d.id, ...d.data() }))
+      setAthletes(a.docs.map(d => ({ id: d.id, ...d.data() })));
+      setRecords(r.docs.map(d => ({ id: d.id, ...d.data() })));
+      setRequests(q.docs.map(d => ({ id: d.id, ...d.data() })));
+      setTrainingSessions(t.docs.map(d => ({ id: d.id, ...d.data() })));
+      setWorkoutTemplates(
+        templates.docs.map(d => ({ id: d.id, ...d.data() }))
       );
     } catch (e) {
       setError("Could not load team data: " + e.message);
@@ -187,7 +211,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (user && profile?.role === "coach") {
+    if (user && profile) {
       loadTeamData();
     }
   }, [user, profile]);
@@ -198,11 +222,7 @@ export default function App() {
     setLoading(true);
 
     try {
-      await signInWithEmailAndPassword(
-        auth,
-        email.trim(),
-        password
-      );
+      await signInWithEmailAndPassword(auth, email.trim(), password);
     } catch (e) {
       setError(e.code || e.message || "Login failed.");
     } finally {
@@ -224,10 +244,7 @@ export default function App() {
     if (Array.isArray(athlete.events) && athlete.events.length) {
       return athlete.events;
     }
-
-    return athlete.primaryEvent
-      ? [athlete.primaryEvent]
-      : [];
+    return athlete.primaryEvent ? [athlete.primaryEvent] : [];
   }
 
   function openAddAthlete() {
@@ -239,9 +256,7 @@ export default function App() {
 
   function openEditAthlete(athlete) {
     const events = getAthleteEvents(athlete);
-
     setEditingId(athlete.id);
-
     setAthleteForm({
       name: athlete.name || "",
       birthDate: athlete.birthDate || "",
@@ -251,14 +266,12 @@ export default function App() {
       event2: events[1] || "",
       event3: events[2] || ""
     });
-
     setShowAthleteForm(true);
     setError("");
   }
 
   async function saveAthlete(e) {
     e.preventDefault();
-
     if (profile?.role !== "coach") return;
 
     if (!athleteForm.name.trim() || !athleteForm.event1) {
@@ -297,24 +310,17 @@ export default function App() {
       };
 
       if (editingId) {
-        await updateDoc(
-          doc(db, "athletes", editingId),
-          data
-        );
+        await updateDoc(doc(db, "athletes", editingId), data);
       } else {
-        await addDoc(
-          collection(db, "athletes"),
-          {
-            ...data,
-            createdAt: serverTimestamp()
-          }
-        );
+        await addDoc(collection(db, "athletes"), {
+          ...data,
+          createdAt: serverTimestamp()
+        });
       }
 
       setShowAthleteForm(false);
       setEditingId(null);
       setAthleteForm(emptyAthlete);
-
       await loadTeamData();
     } catch (e) {
       setError("Could not save athlete: " + e.message);
@@ -325,16 +331,10 @@ export default function App() {
 
   async function removeAthlete(athlete) {
     if (profile?.role !== "coach") return;
-
-    if (!window.confirm(
-      `Delete ${athlete.name}? This cannot be undone.`
-    )) return;
+    if (!window.confirm(`Delete ${athlete.name}? This cannot be undone.`)) return;
 
     try {
-      await deleteDoc(
-        doc(db, "athletes", athlete.id)
-      );
-
+      await deleteDoc(doc(db, "athletes", athlete.id));
       await loadTeamData();
       setError("");
     } catch (e) {
@@ -343,15 +343,11 @@ export default function App() {
   }
 
   function updateEvent(field, value) {
-    setAthleteForm(previous => ({
-      ...previous,
-      [field]: value
-    }));
+    setAthleteForm(previous => ({ ...previous, [field]: value }));
   }
 
   function eventSelect(field, label, required = false) {
     const currentValue = athleteForm[field];
-
     const otherValues = [
       athleteForm.event1,
       athleteForm.event2,
@@ -361,7 +357,6 @@ export default function App() {
     return (
       <label>
         {label} {required ? "*" : "(Optional)"}
-
         <select
           required={required}
           value={currentValue}
@@ -370,15 +365,11 @@ export default function App() {
           <option value="">
             {required ? "Select event" : "No event selected"}
           </option>
-
           {eventOptions.map(event => (
             <option
               key={event}
               value={event}
-              disabled={
-                event !== currentValue &&
-                otherValues.includes(event)
-              }
+              disabled={event !== currentValue && otherValues.includes(event)}
             >
               {event}
             </option>
@@ -395,52 +386,32 @@ export default function App() {
   }
 
   function updateRecordField(field, value) {
-    setRecordForm(previous => ({
-      ...previous,
-      [field]: value
-    }));
+    setRecordForm(previous => ({ ...previous, [field]: value }));
   }
 
-  // AUTOMATIC PERSONAL BEST
   async function saveRecord(e) {
     e.preventDefault();
-
     if (profile?.role !== "coach") return;
 
-    const athlete = athletes.find(
-      a => a.id === recordForm.athleteId
-    );
-
+    const athlete = athletes.find(a => a.id === recordForm.athleteId);
     if (!athlete) {
       setError("Please select an athlete.");
       return;
     }
 
-    if (
-      !recordForm.event ||
-      !recordForm.date ||
-      !recordForm.result.trim()
-    ) {
+    if (!recordForm.event || !recordForm.date || !recordForm.result.trim()) {
       setError("Please complete the event, date, and result.");
       return;
     }
 
     if (!getAthleteEvents(athlete).includes(recordForm.event)) {
-      setError(
-        "Please select one of the athlete's registered events."
-      );
+      setError("Please select one of the athlete's registered events.");
       return;
     }
 
-    const newValue = parsePerformanceResult(
-      recordForm.result,
-      recordForm.event
-    );
-
+    const newValue = parsePerformanceResult(recordForm.result, recordForm.event);
     if (!Number.isFinite(newValue) || newValue <= 0) {
-      setError(
-        "Invalid result. Running: 12.345 or 01:02.345. Field events: 5.20."
-      );
+      setError("Invalid result. Running: 12.345 or 01:02.345. Field events: 5.20.");
       return;
     }
 
@@ -448,8 +419,6 @@ export default function App() {
     setError("");
 
     try {
-      // Fetch all records for this athlete.
-      // Filter by event locally to avoid a composite-index requirement.
       const previousSnapshot = await getDocs(
         query(
           collection(db, "performanceRecords"),
@@ -458,14 +427,9 @@ export default function App() {
       );
 
       const comparableRecords = previousSnapshot.docs
-        .map(recordDoc => ({
-          id: recordDoc.id,
-          ...recordDoc.data()
-        }))
+        .map(recordDoc => ({ id: recordDoc.id, ...recordDoc.data() }))
         .filter(record => {
-          const oldTimingType =
-            record.timingType || "Electronic";
-
+          const oldTimingType = record.timingType || "Electronic";
           return (
             record.event === recordForm.event &&
             oldTimingType === recordForm.timingType
@@ -479,34 +443,18 @@ export default function App() {
           )
         }))
         .filter(record =>
-          Number.isFinite(record.numericResult) &&
-          record.numericResult > 0
+          Number.isFinite(record.numericResult) && record.numericResult > 0
         );
 
-      // Running: lower is better.
-      // Jumps and throws: higher is better.
-      const lowerIsBetter = runningEvents.includes(
-        recordForm.event
-      );
-
+      const lowerIsBetter = runningEvents.includes(recordForm.event);
       let currentBest = null;
 
       comparableRecords.forEach(record => {
         if (currentBest === null) {
           currentBest = record.numericResult;
-          return;
-        }
-
-        if (
-          lowerIsBetter &&
-          record.numericResult < currentBest
-        ) {
-          currentBest = record.numericResult;
-        }
-
-        if (
-          !lowerIsBetter &&
-          record.numericResult > currentBest
+        } else if (
+          (lowerIsBetter && record.numericResult < currentBest) ||
+          (!lowerIsBetter && record.numericResult > currentBest)
         ) {
           currentBest = record.numericResult;
         }
@@ -514,17 +462,10 @@ export default function App() {
 
       const isNewPersonalBest =
         currentBest === null ||
-        (
-          lowerIsBetter
-            ? newValue < currentBest
-            : newValue > currentBest
-        );
+        (lowerIsBetter ? newValue < currentBest : newValue > currentBest);
 
       const batch = writeBatch(db);
-
-      const newRecordRef = doc(
-        collection(db, "performanceRecords")
-      );
+      const newRecordRef = doc(collection(db, "performanceRecords"));
 
       batch.set(newRecordRef, {
         athleteId: athlete.id,
@@ -544,31 +485,24 @@ export default function App() {
         comparableRecords
           .filter(record => record.personalBest === true)
           .forEach(record => {
-            batch.update(
-              doc(db, "performanceRecords", record.id),
-              {
-                personalBest: false
-              }
-            );
+            batch.update(doc(db, "performanceRecords", record.id), {
+              personalBest: false
+            });
           });
       }
 
       await batch.commit();
-
       setShowRecordForm(false);
       setRecordForm(emptyRecord);
-
       await loadTeamData();
 
-      if (isNewPersonalBest) {
-        alert("New Personal Best! Congratulations!");
-      } else {
-        alert("Performance record saved successfully.");
-      }
-    } catch (e) {
-      setError(
-        "Could not save performance record: " + e.message
+      alert(
+        isNewPersonalBest
+          ? "New Personal Best! Congratulations!"
+          : "Performance record saved successfully."
       );
+    } catch (e) {
+      setError("Could not save performance record: " + e.message);
     } finally {
       setSavingRecord(false);
     }
@@ -576,20 +510,168 @@ export default function App() {
 
   async function removeRecord(record) {
     if (profile?.role !== "coach") return;
-
-    if (!window.confirm("Delete this performance record?")) {
-      return;
-    }
+    if (!window.confirm("Delete this performance record?")) return;
 
     try {
-      await deleteDoc(
-        doc(db, "performanceRecords", record.id)
-      );
-
+      await deleteDoc(doc(db, "performanceRecords", record.id));
       await loadTeamData();
       setError("");
     } catch (e) {
       setError("Could not delete record: " + e.message);
+    }
+  }
+
+  // TRAINING CALENDAR FUNCTIONS
+
+  function openAddTraining() {
+    setEditingTrainingId(null);
+    setTrainingForm({
+      ...emptyTraining,
+      date: selectedTrainingDate
+    });
+    setShowTrainingForm(true);
+    setError("");
+  }
+
+  function openEditTraining(training) {
+    setEditingTrainingId(training.id);
+    setTrainingForm({
+      date: training.date || "",
+      time: training.time || "",
+      location: training.location || "",
+      program: training.program || "Endurance",
+      workout: training.workout || "",
+      restInterval: training.restInterval || "",
+      warmup: training.warmup || "",
+      cooldown: training.cooldown || "",
+      notes: training.notes || ""
+    });
+    setShowTrainingForm(true);
+    setError("");
+  }
+
+  function updateTrainingField(field, value) {
+    setTrainingForm(previous => ({ ...previous, [field]: value }));
+  }
+
+  async function saveTraining(e) {
+    e.preventDefault();
+    if (profile?.role !== "coach") return;
+
+    if (!trainingForm.date || !trainingForm.program) {
+      setError("Please select a training date and program.");
+      return;
+    }
+
+    setSavingTraining(true);
+    setError("");
+
+    try {
+      const data = {
+        date: trainingForm.date,
+        time: trainingForm.time,
+        location: trainingForm.location.trim(),
+        program: trainingForm.program,
+        workout: trainingForm.workout.trim(),
+        restInterval: trainingForm.restInterval.trim(),
+        warmup: trainingForm.warmup.trim(),
+        cooldown: trainingForm.cooldown.trim(),
+        notes: trainingForm.notes.trim(),
+        updatedAt: serverTimestamp()
+      };
+
+      if (editingTrainingId) {
+        await updateDoc(
+          doc(db, "trainingSessions", editingTrainingId),
+          data
+        );
+      } else {
+        await addDoc(collection(db, "trainingSessions"), {
+          ...data,
+          createdAt: serverTimestamp(),
+          createdBy: user.uid
+        });
+      }
+
+      setShowTrainingForm(false);
+      setEditingTrainingId(null);
+      setTrainingForm(emptyTraining);
+      await loadTeamData();
+    } catch (e) {
+      setError("Could not save training: " + e.message);
+    } finally {
+      setSavingTraining(false);
+    }
+  }
+
+  async function removeTraining(training) {
+    if (profile?.role !== "coach") return;
+    if (!window.confirm("Delete this training schedule?")) return;
+
+    try {
+      await deleteDoc(doc(db, "trainingSessions", training.id));
+      await loadTeamData();
+      setError("");
+    } catch (e) {
+      setError("Could not delete training: " + e.message);
+    }
+  }
+
+  async function saveAsTemplate() {
+    if (profile?.role !== "coach") return;
+
+    if (!trainingForm.program || !trainingForm.workout.trim()) {
+      setError("Please select a program and enter a workout first.");
+      return;
+    }
+
+    setSavingTemplate(true);
+    setError("");
+
+    try {
+      await addDoc(collection(db, "workoutTemplates"), {
+        name: `${trainingForm.program} - ${trainingForm.workout.trim()}`,
+        program: trainingForm.program,
+        workout: trainingForm.workout.trim(),
+        restInterval: trainingForm.restInterval.trim(),
+        warmup: trainingForm.warmup.trim(),
+        cooldown: trainingForm.cooldown.trim(),
+        notes: trainingForm.notes.trim(),
+        createdAt: serverTimestamp(),
+        createdBy: user.uid
+      });
+
+      await loadTeamData();
+      alert("Workout template saved!");
+    } catch (e) {
+      setError("Could not save template: " + e.message);
+    } finally {
+      setSavingTemplate(false);
+    }
+  }
+
+  function useTemplate(template) {
+    setTrainingForm(previous => ({
+      ...previous,
+      program: template.program || "Endurance",
+      workout: template.workout || "",
+      restInterval: template.restInterval || "",
+      warmup: template.warmup || "",
+      cooldown: template.cooldown || "",
+      notes: template.notes || previous.notes
+    }));
+    setError("");
+  }
+
+  async function removeTemplate(template) {
+    if (profile?.role !== "coach") return;
+    if (!window.confirm("Delete this workout template?")) return;
+
+    try {
+      await deleteDoc(doc(db, "workoutTemplates", template.id));
+      await loadTeamData();
+    } catch (e) {
+      setError("Could not delete template: " + e.message);
     }
   }
 
@@ -612,7 +694,6 @@ export default function App() {
           <div className="brand">
             <Activity /> TEAM <b>TraJectory</b>
           </div>
-
           <small>GRASSROOTS TRACK & FIELD</small>
           <h1>Welcome back</h1>
           <p>Sign in to your team account.</p>
@@ -639,7 +720,6 @@ export default function App() {
             </label>
 
             {error && <p className="error">{error}</p>}
-
             <button disabled={loading}>
               {loading ? "Signing in..." : "Sign in"}
             </button>
@@ -660,9 +740,7 @@ export default function App() {
           <ShieldCheck />
           <h1>Account setup pending</h1>
           <p>Your team role has not been assigned correctly.</p>
-
           {error && <p className="error">{error}</p>}
-
           <button onClick={logout}>Sign out</button>
         </section>
       </main>
@@ -675,6 +753,7 @@ export default function App() {
     overview: "Dashboard",
     athletes: "Athlete Management",
     records: "Performance Records",
+    training: "Training Calendar",
     requests: "Absence Requests"
   };
 
@@ -687,26 +766,29 @@ export default function App() {
 
   const filteredRecords = [...records]
     .filter(record => {
-      const athlete = athletes.find(
-        a => a.id === record.athleteId
-      );
-
-      const ageGroup =
-        record.ageGroup || athlete?.ageGroup || "";
-
+      const athlete = athletes.find(a => a.id === record.athleteId);
+      const ageGroup = record.ageGroup || athlete?.ageGroup || "";
       const matchesAge =
-        recordAgeFilter === "All" ||
-        ageGroup === recordAgeFilter;
-
+        recordAgeFilter === "All" || ageGroup === recordAgeFilter;
       const matchesEvent =
-        recordEventFilter === "All" ||
-        record.event === recordEventFilter;
-
+        recordEventFilter === "All" || record.event === recordEventFilter;
       return matchesAge && matchesEvent;
     })
-    .sort((a, b) =>
-      (b.date || "").localeCompare(a.date || "")
-    );
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+
+  const sortedTrainings = [...trainingSessions].sort(
+    (a, b) =>
+      (a.date || "").localeCompare(b.date || "") ||
+      (a.time || "").localeCompare(b.time || "")
+  );
+
+  const todaysTrainings = sortedTrainings.filter(
+    training => training.date === new Date().toLocaleDateString("en-CA")
+  );
+
+  const selectedDateTrainings = sortedTrainings.filter(
+    training => training.date === selectedTrainingDate
+  );
 
   return (
     <div className="shell">
@@ -714,7 +796,6 @@ export default function App() {
         <div className="brand">
           <Activity /> Tra<b>Jectory</b>
         </div>
-
         <small>GRASSROOTS</small>
 
         <nav>
@@ -722,6 +803,7 @@ export default function App() {
             ["overview", "Overview", Activity],
             ["athletes", "Athletes", Users],
             ["records", "Performance records", Clock3],
+            ["training", "Training Calendar", CalendarDays],
             ["requests", "Absence requests", CalendarDays]
           ].map(([id, label, Icon]) => (
             <button
@@ -738,7 +820,6 @@ export default function App() {
         <div className="account">
           <b>{profile.name || user.email}</b>
           <small>{profile.role}</small>
-
           <button onClick={logout}>
             <LogOut size={17} />
           </button>
@@ -751,7 +832,6 @@ export default function App() {
             <small>TEAM MANAGEMENT</small>
             <h1>{titles[tab]}</h1>
           </div>
-
           <span>{coach ? "COACH" : "ATHLETE"}</span>
         </header>
 
@@ -763,7 +843,7 @@ export default function App() {
 
         {!coach && (
           <p className="notice">
-            Athlete view is being prepared.
+            Athlete view is being prepared. Training schedules are being loaded.
           </p>
         )}
 
@@ -775,22 +855,16 @@ export default function App() {
                 <small>Athletes</small>
                 <b>{athletes.length} / 20</b>
               </article>
-
               <article>
                 <Clock3 />
                 <small>Performance records</small>
                 <b>{records.length}</b>
               </article>
-
               <article>
                 <CalendarDays />
                 <small>Pending requests</small>
                 <b>
-                  {
-                    requests.filter(
-                      item => item.status === "Pending"
-                    ).length
-                  }
+                  {requests.filter(item => item.status === "Pending").length}
                 </b>
               </article>
             </div>
@@ -802,6 +876,43 @@ export default function App() {
                 and review attendance requests from one place.
               </p>
             </section>
+
+            <section className="panel">
+              <div className="line">
+                <div>
+                  <h2>Today's Training</h2>
+                  <p>{new Date().toLocaleDateString()}</p>
+                </div>
+                {coach && (
+                  <button onClick={() => {
+                    setSelectedTrainingDate(new Date().toLocaleDateString("en-CA"));
+                    openAddTraining();
+                    setTab("training");
+                  }}>
+                    <Plus size={17} /> Add Training
+                  </button>
+                )}
+              </div>
+
+              {todaysTrainings.length === 0 ? (
+                <p>No training scheduled for today.</p>
+              ) : (
+                todaysTrainings.map(training => (
+                  <div className="panel" key={training.id}>
+                    <h2>{training.program}</h2>
+                    <h3>{training.workout || "No workout details"}</h3>
+                    <p>
+                      {training.time || "Time not set"} ·{" "}
+                      {training.location || "Location not set"}
+                    </p>
+                    {training.restInterval && (
+                      <p>Rest Interval: {training.restInterval}</p>
+                    )}
+                    {training.notes && <p>{training.notes}</p>}
+                  </div>
+                ))
+              )}
+            </section>
           </>
         )}
 
@@ -812,31 +923,18 @@ export default function App() {
                 <h2>Team Roster</h2>
                 <p>{athletes.length} of 20 athletes</p>
               </div>
-
               {coach && (
-                <button
-                  onClick={openAddAthlete}
-                  disabled={athletes.length >= 20}
-                >
+                <button onClick={openAddAthlete} disabled={athletes.length >= 20}>
                   <Plus size={17} /> Add Athlete
                 </button>
               )}
             </div>
 
             {showAthleteForm && (
-              <form
-                onSubmit={saveAthlete}
-                className="athlete-form"
-              >
+              <form onSubmit={saveAthlete} className="athlete-form">
                 <div className="line">
-                  <h2>
-                    {editingId ? "Edit Athlete" : "New Athlete"}
-                  </h2>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowAthleteForm(false)}
-                  >
+                  <h2>{editingId ? "Edit Athlete" : "New Athlete"}</h2>
+                  <button type="button" onClick={() => setShowAthleteForm(false)}>
                     <X size={17} />
                   </button>
                 </div>
@@ -847,10 +945,7 @@ export default function App() {
                     required
                     value={athleteForm.name}
                     onChange={e =>
-                      setAthleteForm({
-                        ...athleteForm,
-                        name: e.target.value
-                      })
+                      setAthleteForm({ ...athleteForm, name: e.target.value })
                     }
                     placeholder="Athlete full name"
                   />
@@ -862,10 +957,7 @@ export default function App() {
                     type="date"
                     value={athleteForm.birthDate}
                     onChange={e =>
-                      setAthleteForm({
-                        ...athleteForm,
-                        birthDate: e.target.value
-                      })
+                      setAthleteForm({ ...athleteForm, birthDate: e.target.value })
                     }
                   />
                 </label>
@@ -875,10 +967,7 @@ export default function App() {
                   <select
                     value={athleteForm.gender}
                     onChange={e =>
-                      setAthleteForm({
-                        ...athleteForm,
-                        gender: e.target.value
-                      })
+                      setAthleteForm({ ...athleteForm, gender: e.target.value })
                     }
                   >
                     <option value="">Select gender</option>
@@ -892,10 +981,7 @@ export default function App() {
                   <select
                     value={athleteForm.ageGroup}
                     onChange={e =>
-                      setAthleteForm({
-                        ...athleteForm,
-                        ageGroup: e.target.value
-                      })
+                      setAthleteForm({ ...athleteForm, ageGroup: e.target.value })
                     }
                   >
                     <option value="">Select age group</option>
@@ -909,7 +995,6 @@ export default function App() {
 
                 <h3>Choose Athlete Events</h3>
                 <p>Select up to 3 different events.</p>
-
                 {eventSelect("event1", "Event 1", true)}
                 {eventSelect("event2", "Event 2")}
                 {eventSelect("event3", "Event 3")}
@@ -921,27 +1006,20 @@ export default function App() {
             )}
 
             {athletes.length === 0 ? (
-              <p>
-                No athlete profiles yet. Click Add Athlete to begin.
-              </p>
+              <p>No athlete profiles yet. Click Add Athlete to begin.</p>
             ) : (
               athletes.map(athlete => (
                 <div className="line" key={athlete.id}>
                   <div>
                     <b>{athlete.name || "Unnamed athlete"}</b>
-
                     <p>
                       {athlete.ageGroup || "No age group"} ·{" "}
-                      {getAthleteEvents(athlete).join(", ") ||
-                        "No event"}
+                      {getAthleteEvents(athlete).join(", ") || "No event"}
                     </p>
-
                     <small>
-                      {athlete.gender || "—"} ·{" "}
-                      {athlete.birthDate || "No birthday"}
+                      {athlete.gender || "—"} · {athlete.birthDate || "No birthday"}
                     </small>
                   </div>
-
                   {coach && (
                     <div>
                       <button
@@ -951,7 +1029,6 @@ export default function App() {
                       >
                         <Pencil size={17} />
                       </button>
-
                       <button
                         type="button"
                         onClick={() => removeAthlete(athlete)}
@@ -972,33 +1049,20 @@ export default function App() {
             <div className="line">
               <div>
                 <h2>Performance Records</h2>
-                <p>
-                  Competition results and automatic personal bests
-                </p>
+                <p>Competition results and automatic personal bests</p>
               </div>
-
               {coach && (
-                <button
-                  onClick={openAddRecord}
-                  disabled={athletes.length === 0}
-                >
+                <button onClick={openAddRecord} disabled={athletes.length === 0}>
                   <Plus size={17} /> Add Record
                 </button>
               )}
             </div>
 
             {showRecordForm && (
-              <form
-                onSubmit={saveRecord}
-                className="athlete-form"
-              >
+              <form onSubmit={saveRecord} className="athlete-form">
                 <div className="line">
                   <h2>New Performance Record</h2>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowRecordForm(false)}
-                  >
+                  <button type="button" onClick={() => setShowRecordForm(false)}>
                     <X size={17} />
                   </button>
                 </div>
@@ -1009,30 +1073,18 @@ export default function App() {
                     required
                     value={recordForm.athleteId}
                     onChange={e => {
-                      const athlete = athletes.find(
-                        a => a.id === e.target.value
-                      );
-
-                      const events = athlete
-                        ? getAthleteEvents(athlete)
-                        : [];
-
+                      const athlete = athletes.find(a => a.id === e.target.value);
+                      const events = athlete ? getAthleteEvents(athlete) : [];
                       setRecordForm(previous => ({
                         ...previous,
                         athleteId: e.target.value,
-                        event: events.includes(previous.event)
-                          ? previous.event
-                          : ""
+                        event: events.includes(previous.event) ? previous.event : ""
                       }));
                     }}
                   >
                     <option value="">Select athlete</option>
-
                     {athletes.map(athlete => (
-                      <option
-                        key={athlete.id}
-                        value={athlete.id}
-                      >
+                      <option key={athlete.id} value={athlete.id}>
                         {athlete.name}
                       </option>
                     ))}
@@ -1044,27 +1096,15 @@ export default function App() {
                   <select
                     required
                     value={recordForm.event}
-                    onChange={e =>
-                      updateRecordField("event", e.target.value)
-                    }
+                    onChange={e => updateRecordField("event", e.target.value)}
                     disabled={!recordForm.athleteId}
                   >
                     <option value="">Select event</option>
-
-                    {(
-                      athletes.find(
-                        a => a.id === recordForm.athleteId
-                      )
-                        ? getAthleteEvents(
-                            athletes.find(
-                              a => a.id === recordForm.athleteId
-                            )
-                          )
-                        : []
+                    {(athletes.find(a => a.id === recordForm.athleteId)
+                      ? getAthleteEvents(athletes.find(a => a.id === recordForm.athleteId))
+                      : []
                     ).map(event => (
-                      <option key={event} value={event}>
-                        {event}
-                      </option>
+                      <option key={event} value={event}>{event}</option>
                     ))}
                   </select>
                 </label>
@@ -1073,12 +1113,7 @@ export default function App() {
                   Competition name
                   <input
                     value={recordForm.competition}
-                    onChange={e =>
-                      updateRecordField(
-                        "competition",
-                        e.target.value
-                      )
-                    }
+                    onChange={e => updateRecordField("competition", e.target.value)}
                     placeholder="e.g. Malolos City Meet"
                   />
                 </label>
@@ -1089,9 +1124,7 @@ export default function App() {
                     type="date"
                     required
                     value={recordForm.date}
-                    onChange={e =>
-                      updateRecordField("date", e.target.value)
-                    }
+                    onChange={e => updateRecordField("date", e.target.value)}
                   />
                 </label>
 
@@ -1102,9 +1135,7 @@ export default function App() {
                     type="text"
                     inputMode="decimal"
                     value={recordForm.result}
-                    onChange={e =>
-                      updateRecordField("result", e.target.value)
-                    }
+                    onChange={e => updateRecordField("result", e.target.value)}
                     placeholder={
                       runningEvents.includes(recordForm.event)
                         ? "e.g. 12.345 or 01:02.345"
@@ -1113,8 +1144,8 @@ export default function App() {
                   />
                   <small>
                     {runningEvents.includes(recordForm.event)
-                      ? "Running: SS.mmm or MM:SS.mmm. Example: 12.345 or 01:02.345."
-                      : "Enter distance in meters. Example: 5.20 or 10.50."}
+                      ? "Running: SS.mmm or MM:SS.mmm."
+                      : "Enter distance in meters."}
                   </small>
                 </label>
 
@@ -1122,35 +1153,19 @@ export default function App() {
                   Timing type
                   <select
                     value={recordForm.timingType}
-                    onChange={e =>
-                      updateRecordField(
-                        "timingType",
-                        e.target.value
-                      )
-                    }
+                    onChange={e => updateRecordField("timingType", e.target.value)}
                   >
-                    <option value="Electronic">
-                      Electronic Time (FAT)
-                    </option>
+                    <option value="Electronic">Electronic Time (FAT)</option>
                     <option value="Hand Time">Hand Time</option>
-                    <option value="Distance Measurement">
-                      Distance Measurement
-                    </option>
+                    <option value="Distance Measurement">Distance Measurement</option>
                   </select>
                 </label>
 
                 <p className="tiny">
-                  Personal Best will be calculated automatically
-                  when you save this record.
+                  Personal Best will be calculated automatically when you save.
                 </p>
-
-                <button
-                  type="submit"
-                  disabled={savingRecord}
-                >
-                  {savingRecord
-                    ? "Checking PB and saving..."
-                    : "Save Performance Record"}
+                <button type="submit" disabled={savingRecord}>
+                  {savingRecord ? "Checking PB and saving..." : "Save Performance Record"}
                 </button>
               </form>
             )}
@@ -1166,16 +1181,11 @@ export default function App() {
                 Age Group
                 <select
                   value={recordAgeFilter}
-                  onChange={e =>
-                    setRecordAgeFilter(e.target.value)
-                  }
+                  onChange={e => setRecordAgeFilter(e.target.value)}
                 >
                   <option value="All">All Age Groups</option>
-
                   {ageGroupOptions.map(age => (
-                    <option key={age} value={age}>
-                      {age}
-                    </option>
+                    <option key={age} value={age}>{age}</option>
                   ))}
                 </select>
               </label>
@@ -1184,16 +1194,11 @@ export default function App() {
                 Event
                 <select
                   value={recordEventFilter}
-                  onChange={e =>
-                    setRecordEventFilter(e.target.value)
-                  }
+                  onChange={e => setRecordEventFilter(e.target.value)}
                 >
                   <option value="All">All Events</option>
-
                   {eventOptions.map(event => (
-                    <option key={event} value={event}>
-                      {event}
-                    </option>
+                    <option key={event} value={event}>{event}</option>
                   ))}
                 </select>
               </label>
@@ -1209,14 +1214,9 @@ export default function App() {
               </button>
             </div>
 
-            <div style={{
-              overflowX: "auto",
-              width: "100%"
-            }}>
+            <div style={{ overflowX: "auto", width: "100%" }}>
               {filteredRecords.length === 0 ? (
-                <p>
-                  No performance records found for this selection.
-                </p>
+                <p>No performance records found for this selection.</p>
               ) : (
                 <table style={{
                   width: "100%",
@@ -1227,118 +1227,53 @@ export default function App() {
                   <thead>
                     <tr>
                       {[
-                        "Athlete",
-                        "Age Group",
-                        "Event",
-                        "Competition",
-                        "Date",
-                        "Time / Result",
-                        "Timing",
-                        "PB",
-                        "Action"
+                        "Athlete", "Age Group", "Event", "Competition",
+                        "Date", "Time / Result", "Timing", "PB", "Action"
                       ].map(heading => (
-                        <th
-                          key={heading}
-                          style={{
-                            padding: "12px",
-                            borderBottom: "2px solid #ddd",
-                            whiteSpace: "nowrap"
-                          }}
-                        >
+                        <th key={heading} style={{
+                          padding: "12px",
+                          borderBottom: "2px solid #ddd",
+                          whiteSpace: "nowrap"
+                        }}>
                           {heading}
                         </th>
                       ))}
                     </tr>
                   </thead>
-
                   <tbody>
                     {filteredRecords.map(record => {
-                      const athlete = athletes.find(
-                        a => a.id === record.athleteId
-                      );
-
+                      const athlete = athletes.find(a => a.id === record.athleteId);
                       return (
                         <tr key={record.id}>
-                          <td style={{
-                            padding: "12px",
-                            borderBottom: "1px solid #ddd"
-                          }}>
-                            <b>
-                              {record.athleteName ||
-                                athlete?.name ||
-                                "Athlete"}
-                            </b>
+                          <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
+                            <b>{record.athleteName || athlete?.name || "Athlete"}</b>
                           </td>
-
-                          <td style={{
-                            padding: "12px",
-                            borderBottom: "1px solid #ddd"
-                          }}>
-                            {record.ageGroup ||
-                              athlete?.ageGroup ||
-                              "—"}
+                          <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
+                            {record.ageGroup || athlete?.ageGroup || "—"}
                           </td>
-
-                          <td style={{
-                            padding: "12px",
-                            borderBottom: "1px solid #ddd"
-                          }}>
+                          <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {record.event || "—"}
                           </td>
-
-                          <td style={{
-                            padding: "12px",
-                            borderBottom: "1px solid #ddd"
-                          }}>
+                          <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {record.competition || "—"}
                           </td>
-
-                          <td style={{
-                            padding: "12px",
-                            borderBottom: "1px solid #ddd"
-                          }}>
+                          <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {record.date || "—"}
                           </td>
-
-                          <td style={{
-                            padding: "12px",
-                            borderBottom: "1px solid #ddd"
-                          }}>
-                            <b>
-                              {record.result ||
-                                record.time ||
-                                "—"}
-                            </b>
+                          <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
+                            <b>{record.result || record.time || "—"}</b>
                           </td>
-
-                          <td style={{
-                            padding: "12px",
-                            borderBottom: "1px solid #ddd"
-                          }}>
+                          <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {record.timingType || "—"}
                           </td>
-
-                          <td style={{
-                            padding: "12px",
-                            borderBottom: "1px solid #ddd"
-                          }}>
-                            {record.personalBest ? (
-                              <span>
-                                <Trophy size={15} /> PB
-                              </span>
-                            ) : "—"}
+                          <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
+                            {record.personalBest ? <span><Trophy size={15} /> PB</span> : "—"}
                           </td>
-
-                          <td style={{
-                            padding: "12px",
-                            borderBottom: "1px solid #ddd"
-                          }}>
+                          <td style={{ padding: "12px", borderBottom: "1px solid #ddd" }}>
                             {coach && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  removeRecord(record)
-                                }
+                                onClick={() => removeRecord(record)}
                                 title="Delete record"
                               >
                                 <Trash2 size={17} />
@@ -1352,18 +1287,274 @@ export default function App() {
                 </table>
               )}
             </div>
+            <p>Showing {filteredRecords.length} of {records.length} performance records.</p>
+          </section>
+        )}
 
-            <p>
-              Showing {filteredRecords.length} of {records.length}
-              {" "}performance records.
-            </p>
+        {tab === "training" && (
+          <section className="panel">
+            <div className="line">
+              <div>
+                <h2>Training Calendar</h2>
+                <p>Manage daily training programs and workouts.</p>
+              </div>
+              {coach && (
+                <button onClick={openAddTraining}>
+                  <Plus size={17} /> Add Training
+                </button>
+              )}
+            </div>
+
+            <label>
+              Select Training Date
+              <input
+                type="date"
+                value={selectedTrainingDate}
+                onChange={e => setSelectedTrainingDate(e.target.value)}
+              />
+            </label>
+
+            {showTrainingForm && coach && (
+              <form onSubmit={saveTraining} className="athlete-form">
+                <div className="line">
+                  <h2>{editingTrainingId ? "Edit Training" : "Create Training"}</h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTrainingForm(false);
+                      setEditingTrainingId(null);
+                    }}
+                  >
+                    <X size={17} />
+                  </button>
+                </div>
+
+                <label>
+                  Training Date *
+                  <input
+                    type="date"
+                    required
+                    value={trainingForm.date}
+                    onChange={e => updateTrainingField("date", e.target.value)}
+                  />
+                </label>
+
+                <label>
+                  Training Time
+                  <input
+                    type="time"
+                    value={trainingForm.time}
+                    onChange={e => updateTrainingField("time", e.target.value)}
+                  />
+                </label>
+
+                <label>
+                  Location
+                  <input
+                    value={trainingForm.location}
+                    onChange={e => updateTrainingField("location", e.target.value)}
+                    placeholder="Training venue"
+                  />
+                </label>
+
+                <label>
+                  Select Training Program *
+                  <select
+                    required
+                    value={trainingForm.program}
+                    onChange={e => updateTrainingField("program", e.target.value)}
+                  >
+                    {trainingPrograms.map(program => (
+                      <option key={program} value={program}>{program}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  Workout Details
+                  <textarea
+                    rows="3"
+                    value={trainingForm.workout}
+                    onChange={e => updateTrainingField("workout", e.target.value)}
+                    placeholder="Example: 1km x 5"
+                  />
+                </label>
+
+                <label>
+                  Rest Interval
+                  <input
+                    value={trainingForm.restInterval}
+                    onChange={e => updateTrainingField("restInterval", e.target.value)}
+                    placeholder="Example: 2 minutes"
+                  />
+                </label>
+
+                <label>
+                  Warm-up
+                  <textarea
+                    rows="2"
+                    value={trainingForm.warmup}
+                    onChange={e => updateTrainingField("warmup", e.target.value)}
+                    placeholder="Example: 10 minutes easy jog and drills"
+                  />
+                </label>
+
+                <label>
+                  Cool-down
+                  <textarea
+                    rows="2"
+                    value={trainingForm.cooldown}
+                    onChange={e => updateTrainingField("cooldown", e.target.value)}
+                    placeholder="Example: 10 minutes easy jog and stretching"
+                  />
+                </label>
+
+                <label>
+                  Coach's Notes
+                  <textarea
+                    rows="3"
+                    value={trainingForm.notes}
+                    onChange={e => updateTrainingField("notes", e.target.value)}
+                    placeholder="Instructions for athletes"
+                  />
+                </label>
+
+                <button type="submit" disabled={savingTraining}>
+                  <Save size={17} />
+                  {savingTraining ? "Saving..." : "Save Training"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={saveAsTemplate}
+                  disabled={savingTemplate}
+                >
+                  <Copy size={17} />
+                  {savingTemplate ? "Saving Template..." : "Save as Workout Template"}
+                </button>
+              </form>
+            )}
+
+            <div className="panel">
+              <h2>Workout Templates</h2>
+              <p>Reuse a saved workout when creating a training schedule.</p>
+
+              {workoutTemplates.length === 0 ? (
+                <p>No saved templates yet.</p>
+              ) : (
+                workoutTemplates.map(template => (
+                  <div className="line" key={template.id}>
+                    <div>
+                      <b>{template.name || template.program}</b>
+                      <p>{template.workout}</p>
+                      <small>{template.program}</small>
+                    </div>
+                    {coach && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!showTrainingForm) {
+                              setEditingTrainingId(null);
+                              setTrainingForm({
+                                ...emptyTraining,
+                                date: selectedTrainingDate
+                              });
+                              setShowTrainingForm(true);
+                            }
+                            useTemplate(template);
+                          }}
+                          title="Use template"
+                        >
+                          <Copy size={17} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeTemplate(template)}
+                          title="Delete template"
+                        >
+                          <Trash2 size={17} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="panel">
+              <h2>Training on {selectedTrainingDate}</h2>
+
+              {selectedDateTrainings.length === 0 ? (
+                <p>No training scheduled for this date.</p>
+              ) : (
+                selectedDateTrainings.map(training => (
+                  <article className="panel" key={training.id}>
+                    <div className="line">
+                      <div>
+                        <h2>{training.program}</h2>
+                        <p>
+                          <Clock3 size={15} /> {training.time || "Time not set"}
+                        </p>
+                      </div>
+                      {coach && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => openEditTraining(training)}
+                            title="Edit training"
+                          >
+                            <Pencil size={17} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeTraining(training)}
+                            title="Delete training"
+                          >
+                            <Trash2 size={17} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <h3>{training.workout || "Workout details not added"}</h3>
+                    <p>Location: {training.location || "Not specified"}</p>
+                    {training.restInterval && <p>Rest Interval: {training.restInterval}</p>}
+                    {training.warmup && <p>Warm-up: {training.warmup}</p>}
+                    {training.cooldown && <p>Cool-down: {training.cooldown}</p>}
+                    {training.notes && <p>Coach's Notes: {training.notes}</p>}
+                  </article>
+                ))
+              )}
+            </div>
+
+            <div className="panel">
+              <h2>All Scheduled Trainings</h2>
+              {sortedTrainings.length === 0 ? (
+                <p>No training schedules yet.</p>
+              ) : (
+                sortedTrainings.map(training => (
+                  <div className="line" key={training.id}>
+                    <div>
+                      <b>{training.date} · {training.program}</b>
+                      <p>{training.workout || "No workout details"}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTrainingDate(training.date)}
+                    >
+                      View
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
           </section>
         )}
 
         {tab === "requests" && (
           <section className="panel">
             <h2>Absence Requests</h2>
-
             {requests.length === 0 ? (
               <p>No absence requests yet.</p>
             ) : (
