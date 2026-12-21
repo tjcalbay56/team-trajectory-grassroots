@@ -12,9 +12,11 @@ import {
   getDocs,
   limit,
   query,
+  where,
   addDoc,
   updateDoc,
   deleteDoc,
+  writeBatch,
   serverTimestamp
 } from "firebase/firestore";
 import {
@@ -39,6 +41,10 @@ const eventOptions = [
   "Shot Put", "Discus Throw", "Javelin Throw", "Multi-event"
 ];
 
+const runningEvents = [
+  "100m", "200m", "400m", "800m", "1500m", "3000m"
+];
+
 const emptyAthlete = {
   name: "",
   birthDate: "",
@@ -55,9 +61,40 @@ const emptyRecord = {
   competition: "",
   date: "",
   result: "",
-  timingType: "Electronic",
-  personalBest: false
+  timingType: "Electronic"
 };
+
+// Converts results such as 12.45, 5.20m, or 1:02.34 into numbers.
+function parsePerformanceResult(value) {
+  const cleaned = String(value || "").trim().replace(/,/g, "");
+
+  if (!cleaned) return NaN;
+
+  if (cleaned.includes(":")) {
+    const parts = cleaned.split(":");
+
+    if (parts.length === 2) {
+      const minutes = Number(parts[0]);
+      const seconds = Number(parts[1]);
+
+      if (
+        Number.isFinite(minutes) &&
+        Number.isFinite(seconds) &&
+        minutes >= 0 &&
+        seconds >= 0 &&
+        seconds < 60
+      ) {
+        return minutes * 60 + seconds;
+      }
+    }
+
+    return NaN;
+  }
+
+  const match = cleaned.match(/^\d+(?:\.\d+)?/);
+
+  return match ? Number(match[0]) : NaN;
+}
 
 export default function App() {
   const [user, setUser] = useState(null);
@@ -98,7 +135,10 @@ export default function App() {
           const snapshot = await getDoc(
             doc(db, "users", currentUser.uid)
           );
-          setProfile(snapshot.exists() ? snapshot.data() : null);
+
+          setProfile(
+            snapshot.exists() ? snapshot.data() : null
+          );
         } catch (e) {
           setError("Profile error: " + e.message);
         }
@@ -116,9 +156,17 @@ export default function App() {
         getDocs(query(collection(db, "absenceRequests"), limit(50)))
       ]);
 
-      setAthletes(a.docs.map(d => ({ id: d.id, ...d.data() })));
-      setRecords(r.docs.map(d => ({ id: d.id, ...d.data() })));
-      setRequests(q.docs.map(d => ({ id: d.id, ...d.data() })));
+      setAthletes(
+        a.docs.map(d => ({ id: d.id, ...d.data() }))
+      );
+
+      setRecords(
+        r.docs.map(d => ({ id: d.id, ...d.data() }))
+      );
+
+      setRequests(
+        q.docs.map(d => ({ id: d.id, ...d.data() }))
+      );
     } catch (e) {
       setError("Could not load team data: " + e.message);
     }
@@ -163,7 +211,9 @@ export default function App() {
       return athlete.events;
     }
 
-    return athlete.primaryEvent ? [athlete.primaryEvent] : [];
+    return athlete.primaryEvent
+      ? [athlete.primaryEvent]
+      : [];
   }
 
   function openAddAthlete() {
@@ -177,6 +227,7 @@ export default function App() {
     const events = getAthleteEvents(athlete);
 
     setEditingId(athlete.id);
+
     setAthleteForm({
       name: athlete.name || "",
       birthDate: athlete.birthDate || "",
@@ -232,17 +283,24 @@ export default function App() {
       };
 
       if (editingId) {
-        await updateDoc(doc(db, "athletes", editingId), data);
+        await updateDoc(
+          doc(db, "athletes", editingId),
+          data
+        );
       } else {
-        await addDoc(collection(db, "athletes"), {
-          ...data,
-          createdAt: serverTimestamp()
-        });
+        await addDoc(
+          collection(db, "athletes"),
+          {
+            ...data,
+            createdAt: serverTimestamp()
+          }
+        );
       }
 
       setShowAthleteForm(false);
       setEditingId(null);
       setAthleteForm(emptyAthlete);
+
       await loadTeamData();
     } catch (e) {
       setError("Could not save athlete: " + e.message);
@@ -259,7 +317,10 @@ export default function App() {
     )) return;
 
     try {
-      await deleteDoc(doc(db, "athletes", athlete.id));
+      await deleteDoc(
+        doc(db, "athletes", athlete.id)
+      );
+
       await loadTeamData();
       setError("");
     } catch (e) {
@@ -286,6 +347,7 @@ export default function App() {
     return (
       <label>
         {label} {required ? "*" : "(Optional)"}
+
         <select
           required={required}
           value={currentValue}
@@ -325,6 +387,7 @@ export default function App() {
     }));
   }
 
+  // AUTOMATIC PERSONAL BEST
   async function saveRecord(e) {
     e.preventDefault();
 
@@ -355,11 +418,98 @@ export default function App() {
       return;
     }
 
+    const newValue = parsePerformanceResult(
+      recordForm.result
+    );
+
+    if (!Number.isFinite(newValue) || newValue <= 0) {
+      setError(
+        "Please enter a valid result. Example: 12.45, 5.20m, or 1:02.34."
+      );
+      return;
+    }
+
     setSavingRecord(true);
     setError("");
 
     try {
-      await addDoc(collection(db, "performanceRecords"), {
+      // Get all existing records for this athlete and event.
+      const previousSnapshot = await getDocs(
+        query(
+          collection(db, "performanceRecords"),
+          where("athleteId", "==", athlete.id),
+          where("event", "==", recordForm.event)
+        )
+      );
+
+      // Compare records using the same timing type.
+      const comparableRecords = previousSnapshot.docs
+        .map(recordDoc => ({
+          id: recordDoc.id,
+          ...recordDoc.data()
+        }))
+        .filter(record => {
+          const oldTimingType =
+            record.timingType || "Electronic";
+
+          return oldTimingType === recordForm.timingType;
+        })
+        .map(record => ({
+          ...record,
+          numericResult: parsePerformanceResult(
+            record.result || record.time
+          )
+        }))
+        .filter(record =>
+          Number.isFinite(record.numericResult) &&
+          record.numericResult > 0
+        );
+
+      // Running: lower is better.
+      // Jumps, throws and multi-event: higher is better.
+      const lowerIsBetter = runningEvents.includes(
+        recordForm.event
+      );
+
+      let currentBest = null;
+
+      comparableRecords.forEach(record => {
+        if (currentBest === null) {
+          currentBest = record.numericResult;
+          return;
+        }
+
+        if (
+          lowerIsBetter &&
+          record.numericResult < currentBest
+        ) {
+          currentBest = record.numericResult;
+        }
+
+        if (
+          !lowerIsBetter &&
+          record.numericResult > currentBest
+        ) {
+          currentBest = record.numericResult;
+        }
+      });
+
+      const isNewPersonalBest =
+        currentBest === null ||
+        (
+          lowerIsBetter
+            ? newValue < currentBest
+            : newValue > currentBest
+        );
+
+      // Save new record and update previous PB in one batch.
+      const batch = writeBatch(db);
+
+      const newRecordRef = doc(
+        collection(db, "performanceRecords")
+      );
+
+      batch.set(newRecordRef, {
         athleteId: athlete.id,
         athleteName: athlete.name,
         ageGroup: athlete.ageGroup || "",
@@ -369,13 +519,37 @@ export default function App() {
         result: recordForm.result.trim(),
         time: recordForm.result.trim(),
         timingType: recordForm.timingType,
-        personalBest: recordForm.personalBest,
+        personalBest: isNewPersonalBest,
         createdAt: serverTimestamp()
       });
 
+      if (isNewPersonalBest) {
+        comparableRecords
+          .filter(record => record.personalBest === true)
+          .forEach(record => {
+            batch.update(
+              doc(db, "performanceRecords", record.id),
+              {
+                personalBest: false
+              }
+            );
+          });
+      }
+
+      await batch.commit();
+
       setShowRecordForm(false);
       setRecordForm(emptyRecord);
+
       await loadTeamData();
+
+      if (isNewPersonalBest) {
+        setError("");
+        alert("New Personal Best! Congratulations!");
+      } else {
+        setError("");
+        alert("Performance record saved successfully.");
+      }
     } catch (e) {
       setError(
         "Could not save performance record: " + e.message
@@ -396,6 +570,7 @@ export default function App() {
       await deleteDoc(
         doc(db, "performanceRecords", record.id)
       );
+
       await loadTeamData();
       setError("");
     } catch (e) {
@@ -783,7 +958,7 @@ export default function App() {
               <div>
                 <h2>Performance Records</h2>
                 <p>
-                  Competition results and personal bests
+                  Competition results and automatic personal bests
                 </p>
               </div>
 
@@ -913,7 +1088,7 @@ export default function App() {
                     onChange={e =>
                       updateRecordField("result", e.target.value)
                     }
-                    placeholder="e.g. 12.45 or 5.20m"
+                    placeholder="e.g. 12.45 or 5.20m or 1:02.34"
                   />
                 </label>
 
@@ -938,28 +1113,17 @@ export default function App() {
                   </select>
                 </label>
 
-                <label>
-                  <span>
-                    <input
-                      type="checkbox"
-                      checked={recordForm.personalBest}
-                      onChange={e =>
-                        updateRecordField(
-                          "personalBest",
-                          e.target.checked
-                        )
-                      }
-                    />
-                    {" "}Mark as Personal Best (PB)
-                  </span>
-                </label>
+                <p className="tiny">
+                  Personal Best will be calculated automatically
+                  when you save this record.
+                </p>
 
                 <button
                   type="submit"
                   disabled={savingRecord}
                 >
                   {savingRecord
-                    ? "Saving..."
+                    ? "Checking PB and saving..."
                     : "Save Performance Record"}
                 </button>
               </form>
