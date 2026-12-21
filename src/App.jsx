@@ -32,12 +32,30 @@ import {
 } from "lucide-react";
 import { auth, db, firebaseReady } from "./firebase";
 
+const eventOptions = [
+  "100m",
+  "200m",
+  "400m",
+  "800m",
+  "1500m",
+  "3000m",
+  "Long Jump",
+  "High Jump",
+  "Triple Jump",
+  "Shot Put",
+  "Discus Throw",
+  "Javelin Throw",
+  "Multi-event"
+];
+
 const emptyAthlete = {
   name: "",
   birthDate: "",
   gender: "",
   ageGroup: "",
-  primaryEvent: ""
+  event1: "",
+  event2: "",
+  event3: ""
 };
 
 export default function App() {
@@ -135,16 +153,29 @@ export default function App() {
   }
 
   function openEditAthlete(athlete) {
+    const events = Array.isArray(athlete.events)
+      ? athlete.events
+      : [athlete.primaryEvent || ""];
+
     setEditingId(athlete.id);
     setAthleteForm({
       name: athlete.name || "",
       birthDate: athlete.birthDate || "",
       gender: athlete.gender || "",
       ageGroup: athlete.ageGroup || "",
-      primaryEvent: athlete.primaryEvent || ""
+      event1: events[0] || athlete.primaryEvent || "",
+      event2: events[1] || "",
+      event3: events[2] || ""
     });
     setShowAthleteForm(true);
     setError("");
+  }
+
+  function updateEvent(field, value) {
+    setAthleteForm(previous => ({
+      ...previous,
+      [field]: value
+    }));
   }
 
   async function saveAthlete(e) {
@@ -154,6 +185,22 @@ export default function App() {
 
     if (!athleteForm.name.trim()) {
       setError("Please enter the athlete's name.");
+      return;
+    }
+
+    if (!athleteForm.event1) {
+      setError("Please select Event 1.");
+      return;
+    }
+
+    const selectedEvents = [
+      athleteForm.event1,
+      athleteForm.event2,
+      athleteForm.event3
+    ].filter(Boolean);
+
+    if (new Set(selectedEvents).size !== selectedEvents.length) {
+      setError("Please select different events.");
       return;
     }
 
@@ -171,7 +218,8 @@ export default function App() {
         birthDate: athleteForm.birthDate,
         gender: athleteForm.gender,
         ageGroup: athleteForm.ageGroup,
-        primaryEvent: athleteForm.primaryEvent,
+        events: selectedEvents,
+        primaryEvent: athleteForm.event1,
         updatedAt: serverTimestamp()
       };
 
@@ -211,6 +259,52 @@ export default function App() {
     } catch (e) {
       setError("Could not delete athlete: " + e.message);
     }
+  }
+
+  function getAthleteEvents(athlete) {
+    if (Array.isArray(athlete.events) && athlete.events.length > 0) {
+      return athlete.events;
+    }
+
+    return athlete.primaryEvent ? [athlete.primaryEvent] : [];
+  }
+
+  function eventSelect(field, label, required = false) {
+    const currentValue = athleteForm[field];
+
+    const otherValues = [
+      athleteForm.event1,
+      athleteForm.event2,
+      athleteForm.event3
+    ].filter(Boolean);
+
+    return (
+      <label>
+        {label} {required ? "*" : "(Optional)"}
+        <select
+          required={required}
+          value={currentValue}
+          onChange={e => updateEvent(field, e.target.value)}
+        >
+          <option value="">
+            {required ? "Select event" : "No event selected"}
+          </option>
+
+          {eventOptions.map(event => (
+            <option
+              key={event}
+              value={event}
+              disabled={
+                event !== currentValue &&
+                otherValues.includes(event)
+              }
+            >
+              {event}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
   }
 
   if (!firebaseReady) {
@@ -472,31 +566,12 @@ export default function App() {
                   </select>
                 </label>
 
-                <label>
-                  Primary event
-                  <select
-                    value={athleteForm.primaryEvent}
-                    onChange={e => setAthleteForm({
-                      ...athleteForm,
-                      primaryEvent: e.target.value
-                    })}
-                  >
-                    <option value="">Select event</option>
-                    <option value="100m">100m</option>
-                    <option value="200m">200m</option>
-                    <option value="400m">400m</option>
-                    <option value="800m">800m</option>
-                    <option value="1500m">1500m</option>
-                    <option value="3000m">3000m</option>
-                    <option value="Long Jump">Long Jump</option>
-                    <option value="High Jump">High Jump</option>
-                    <option value="Triple Jump">Triple Jump</option>
-                    <option value="Shot Put">Shot Put</option>
-                    <option value="Discus Throw">Discus Throw</option>
-                    <option value="Javelin Throw">Javelin Throw</option>
-                    <option value="Multi-event">Multi-event</option>
-                  </select>
-                </label>
+                <h3>Choose Athlete Events</h3>
+                <p>Select up to 3 different events.</p>
+
+                {eventSelect("event1", "Event 1", true)}
+                {eventSelect("event2", "Event 2")}
+                {eventSelect("event3", "Event 3")}
 
                 <button type="submit" disabled={savingAthlete}>
                   {savingAthlete ? "Saving..." : "Save Athlete"}
@@ -513,7 +588,7 @@ export default function App() {
                     <b>{athlete.name || "Unnamed athlete"}</b>
                     <p>
                       {athlete.ageGroup || "No age group"} ·{" "}
-                      {athlete.primaryEvent || "No event"}
+                      {getAthleteEvents(athlete).join(", ") || "No event"}
                     </p>
                     <small>
                       {athlete.gender || "—"} · {athlete.birthDate || "No birthday"}
