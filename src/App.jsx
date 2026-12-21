@@ -28,24 +28,15 @@ import {
   Plus,
   Pencil,
   Trash2,
-  X
+  X,
+  Trophy
 } from "lucide-react";
 import { auth, db, firebaseReady } from "./firebase";
 
 const eventOptions = [
-  "100m",
-  "200m",
-  "400m",
-  "800m",
-  "1500m",
-  "3000m",
-  "Long Jump",
-  "High Jump",
-  "Triple Jump",
-  "Shot Put",
-  "Discus Throw",
-  "Javelin Throw",
-  "Multi-event"
+  "100m", "200m", "400m", "800m", "1500m", "3000m",
+  "Long Jump", "High Jump", "Triple Jump",
+  "Shot Put", "Discus Throw", "Javelin Throw", "Multi-event"
 ];
 
 const emptyAthlete = {
@@ -56,6 +47,16 @@ const emptyAthlete = {
   event1: "",
   event2: "",
   event3: ""
+};
+
+const emptyRecord = {
+  athleteId: "",
+  event: "",
+  competition: "",
+  date: "",
+  result: "",
+  timingType: "Electronic",
+  personalBest: false
 };
 
 export default function App() {
@@ -76,19 +77,21 @@ export default function App() {
   const [athleteForm, setAthleteForm] = useState(emptyAthlete);
   const [savingAthlete, setSavingAthlete] = useState(false);
 
+  const [showRecordForm, setShowRecordForm] = useState(false);
+  const [recordForm, setRecordForm] = useState(emptyRecord);
+  const [savingRecord, setSavingRecord] = useState(false);
+
   useEffect(() => {
     if (!auth || !db) return;
 
-    return onAuthStateChanged(auth, async (currentUser) => {
+    return onAuthStateChanged(auth, async currentUser => {
       setUser(currentUser);
       setProfile(null);
       setError("");
 
       if (currentUser) {
         try {
-          const snapshot = await getDoc(
-            doc(db, "users", currentUser.uid)
-          );
+          const snapshot = await getDoc(doc(db, "users", currentUser.uid));
           setProfile(snapshot.exists() ? snapshot.data() : null);
         } catch (e) {
           setError("Profile error: " + e.message);
@@ -116,9 +119,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (user && profile?.role === "coach") {
-      loadTeamData();
-    }
+    if (user && profile?.role === "coach") loadTeamData();
   }, [user, profile]);
 
   async function login(e) {
@@ -145,6 +146,13 @@ export default function App() {
     }
   }
 
+  function getAthleteEvents(athlete) {
+    if (Array.isArray(athlete.events) && athlete.events.length) {
+      return athlete.events;
+    }
+    return athlete.primaryEvent ? [athlete.primaryEvent] : [];
+  }
+
   function openAddAthlete() {
     setEditingId(null);
     setAthleteForm(emptyAthlete);
@@ -153,9 +161,7 @@ export default function App() {
   }
 
   function openEditAthlete(athlete) {
-    const events = Array.isArray(athlete.events)
-      ? athlete.events
-      : [athlete.primaryEvent || ""];
+    const events = getAthleteEvents(athlete);
 
     setEditingId(athlete.id);
     setAthleteForm({
@@ -163,7 +169,7 @@ export default function App() {
       birthDate: athlete.birthDate || "",
       gender: athlete.gender || "",
       ageGroup: athlete.ageGroup || "",
-      event1: events[0] || athlete.primaryEvent || "",
+      event1: events[0] || "",
       event2: events[1] || "",
       event3: events[2] || ""
     });
@@ -171,35 +177,22 @@ export default function App() {
     setError("");
   }
 
-  function updateEvent(field, value) {
-    setAthleteForm(previous => ({
-      ...previous,
-      [field]: value
-    }));
-  }
-
   async function saveAthlete(e) {
     e.preventDefault();
-
     if (profile?.role !== "coach") return;
 
-    if (!athleteForm.name.trim()) {
-      setError("Please enter the athlete's name.");
+    if (!athleteForm.name.trim() || !athleteForm.event1) {
+      setError("Please enter the athlete's name and Event 1.");
       return;
     }
 
-    if (!athleteForm.event1) {
-      setError("Please select Event 1.");
-      return;
-    }
-
-    const selectedEvents = [
+    const events = [
       athleteForm.event1,
       athleteForm.event2,
       athleteForm.event3
     ].filter(Boolean);
 
-    if (new Set(selectedEvents).size !== selectedEvents.length) {
+    if (new Set(events).size !== events.length) {
       setError("Please select different events.");
       return;
     }
@@ -218,7 +211,7 @@ export default function App() {
         birthDate: athleteForm.birthDate,
         gender: athleteForm.gender,
         ageGroup: athleteForm.ageGroup,
-        events: selectedEvents,
+        events,
         primaryEvent: athleteForm.event1,
         updatedAt: serverTimestamp()
       };
@@ -246,11 +239,9 @@ export default function App() {
   async function removeAthlete(athlete) {
     if (profile?.role !== "coach") return;
 
-    const confirmed = window.confirm(
-      `Delete ${athlete.name}? This cannot be undone.`
-    );
-
-    if (!confirmed) return;
+    if (!window.confirm(`Delete ${athlete.name}? This cannot be undone.`)) {
+      return;
+    }
 
     try {
       await deleteDoc(doc(db, "athletes", athlete.id));
@@ -261,17 +252,12 @@ export default function App() {
     }
   }
 
-  function getAthleteEvents(athlete) {
-    if (Array.isArray(athlete.events) && athlete.events.length > 0) {
-      return athlete.events;
-    }
-
-    return athlete.primaryEvent ? [athlete.primaryEvent] : [];
+  function updateEvent(field, value) {
+    setAthleteForm(previous => ({ ...previous, [field]: value }));
   }
 
   function eventSelect(field, label, required = false) {
     const currentValue = athleteForm[field];
-
     const otherValues = [
       athleteForm.event1,
       athleteForm.event2,
@@ -289,15 +275,11 @@ export default function App() {
           <option value="">
             {required ? "Select event" : "No event selected"}
           </option>
-
           {eventOptions.map(event => (
             <option
               key={event}
               value={event}
-              disabled={
-                event !== currentValue &&
-                otherValues.includes(event)
-              }
+              disabled={event !== currentValue && otherValues.includes(event)}
             >
               {event}
             </option>
@@ -305,6 +287,79 @@ export default function App() {
         </select>
       </label>
     );
+  }
+
+  function openAddRecord() {
+    setRecordForm(emptyRecord);
+    setShowRecordForm(true);
+    setError("");
+  }
+
+  function updateRecordField(field, value) {
+    setRecordForm(previous => ({ ...previous, [field]: value }));
+  }
+
+  async function saveRecord(e) {
+    e.preventDefault();
+    if (profile?.role !== "coach") return;
+
+    const athlete = athletes.find(a => a.id === recordForm.athleteId);
+
+    if (!athlete) {
+      setError("Please select an athlete.");
+      return;
+    }
+
+    if (!recordForm.event || !recordForm.date || !recordForm.result.trim()) {
+      setError("Please complete the event, date, and result.");
+      return;
+    }
+
+    if (!getAthleteEvents(athlete).includes(recordForm.event)) {
+      setError("Please select one of the athlete's registered events.");
+      return;
+    }
+
+    setSavingRecord(true);
+    setError("");
+
+    try {
+      await addDoc(collection(db, "performanceRecords"), {
+        athleteId: athlete.id,
+        athleteName: athlete.name,
+        ageGroup: athlete.ageGroup || "",
+        event: recordForm.event,
+        competition: recordForm.competition.trim(),
+        date: recordForm.date,
+        result: recordForm.result.trim(),
+        time: recordForm.result.trim(),
+        timingType: recordForm.timingType,
+        personalBest: recordForm.personalBest,
+        createdAt: serverTimestamp()
+      });
+
+      setShowRecordForm(false);
+      setRecordForm(emptyRecord);
+      await loadTeamData();
+    } catch (e) {
+      setError("Could not save performance record: " + e.message);
+    } finally {
+      setSavingRecord(false);
+    }
+  }
+
+  async function removeRecord(record) {
+    if (profile?.role !== "coach") return;
+
+    if (!window.confirm("Delete this performance record?")) return;
+
+    try {
+      await deleteDoc(doc(db, "performanceRecords", record.id));
+      await loadTeamData();
+      setError("");
+    } catch (e) {
+      setError("Could not delete record: " + e.message);
+    }
   }
 
   if (!firebaseReady) {
@@ -329,7 +384,6 @@ export default function App() {
           <small>GRASSROOTS TRACK & FIELD</small>
           <h1>Welcome back</h1>
           <p>Sign in to your team account.</p>
-
           <form onSubmit={login}>
             <label>
               Email address
@@ -340,7 +394,6 @@ export default function App() {
                 onChange={e => setEmail(e.target.value)}
               />
             </label>
-
             <label>
               Password
               <input
@@ -350,16 +403,12 @@ export default function App() {
                 onChange={e => setPassword(e.target.value)}
               />
             </label>
-
             {error && <p className="error">{error}</p>}
             <button disabled={loading}>
               {loading ? "Signing in..." : "Sign in"}
             </button>
           </form>
-
-          <p className="tiny">
-            Accounts are created and managed by the Coach.
-          </p>
+          <p className="tiny">Accounts are created and managed by the Coach.</p>
         </section>
       </main>
     );
@@ -395,7 +444,6 @@ export default function App() {
           <Activity /> Tra<b>Jectory</b>
         </div>
         <small>GRASSROOTS</small>
-
         <nav>
           {[
             ["overview", "Overview", Activity],
@@ -413,7 +461,6 @@ export default function App() {
             </button>
           ))}
         </nav>
-
         <div className="account">
           <b>{profile.name || user.email}</b>
           <small>{profile.role}</small>
@@ -438,11 +485,7 @@ export default function App() {
           </p>
         )}
 
-        {!coach && (
-          <p className="notice">
-            Athlete view is being prepared.
-          </p>
-        )}
+        {!coach && <p className="notice">Athlete view is being prepared.</p>}
 
         {tab === "overview" && (
           <>
@@ -454,20 +497,15 @@ export default function App() {
               </article>
               <article>
                 <Clock3 />
-                <small>Recent results</small>
+                <small>Performance records</small>
                 <b>{records.length}</b>
               </article>
               <article>
                 <CalendarDays />
                 <small>Pending requests</small>
-                <b>
-                  {requests.filter(
-                    item => item.status === "Pending"
-                  ).length}
-                </b>
+                <b>{requests.filter(item => item.status === "Pending").length}</b>
               </article>
             </div>
-
             <section className="panel">
               <h2>Welcome to Team TraJectory</h2>
               <p>
@@ -485,12 +523,8 @@ export default function App() {
                 <h2>Team Roster</h2>
                 <p>{athletes.length} of 20 athletes</p>
               </div>
-
               {coach && (
-                <button
-                  onClick={openAddAthlete}
-                  disabled={athletes.length >= 20}
-                >
+                <button onClick={openAddAthlete} disabled={athletes.length >= 20}>
                   <Plus size={17} /> Add Athlete
                 </button>
               )}
@@ -500,10 +534,7 @@ export default function App() {
               <form onSubmit={saveAthlete} className="athlete-form">
                 <div className="line">
                   <h2>{editingId ? "Edit Athlete" : "New Athlete"}</h2>
-                  <button
-                    type="button"
-                    onClick={() => setShowAthleteForm(false)}
-                  >
+                  <button type="button" onClick={() => setShowAthleteForm(false)}>
                     <X size={17} />
                   </button>
                 </div>
@@ -513,10 +544,7 @@ export default function App() {
                   <input
                     required
                     value={athleteForm.name}
-                    onChange={e => setAthleteForm({
-                      ...athleteForm,
-                      name: e.target.value
-                    })}
+                    onChange={e => setAthleteForm({ ...athleteForm, name: e.target.value })}
                     placeholder="Athlete full name"
                   />
                 </label>
@@ -526,10 +554,7 @@ export default function App() {
                   <input
                     type="date"
                     value={athleteForm.birthDate}
-                    onChange={e => setAthleteForm({
-                      ...athleteForm,
-                      birthDate: e.target.value
-                    })}
+                    onChange={e => setAthleteForm({ ...athleteForm, birthDate: e.target.value })}
                   />
                 </label>
 
@@ -537,10 +562,7 @@ export default function App() {
                   Gender
                   <select
                     value={athleteForm.gender}
-                    onChange={e => setAthleteForm({
-                      ...athleteForm,
-                      gender: e.target.value
-                    })}
+                    onChange={e => setAthleteForm({ ...athleteForm, gender: e.target.value })}
                   >
                     <option value="">Select gender</option>
                     <option value="Male">Male</option>
@@ -552,10 +574,7 @@ export default function App() {
                   Age group
                   <select
                     value={athleteForm.ageGroup}
-                    onChange={e => setAthleteForm({
-                      ...athleteForm,
-                      ageGroup: e.target.value
-                    })}
+                    onChange={e => setAthleteForm({ ...athleteForm, ageGroup: e.target.value })}
                   >
                     <option value="">Select age group</option>
                     <option value="U12">U12</option>
@@ -568,7 +587,6 @@ export default function App() {
 
                 <h3>Choose Athlete Events</h3>
                 <p>Select up to 3 different events.</p>
-
                 {eventSelect("event1", "Event 1", true)}
                 {eventSelect("event2", "Event 2")}
                 {eventSelect("event3", "Event 3")}
@@ -594,21 +612,12 @@ export default function App() {
                       {athlete.gender || "—"} · {athlete.birthDate || "No birthday"}
                     </small>
                   </div>
-
                   {coach && (
                     <div>
-                      <button
-                        type="button"
-                        onClick={() => openEditAthlete(athlete)}
-                        title="Edit athlete"
-                      >
+                      <button type="button" onClick={() => openEditAthlete(athlete)} title="Edit athlete">
                         <Pencil size={17} />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => removeAthlete(athlete)}
-                        title="Delete athlete"
-                      >
+                      <button type="button" onClick={() => removeAthlete(athlete)} title="Delete athlete">
                         <Trash2 size={17} />
                       </button>
                     </div>
@@ -621,18 +630,156 @@ export default function App() {
 
         {tab === "records" && (
           <section className="panel">
-            <h2>Performance Records</h2>
+            <div className="line">
+              <div>
+                <h2>Performance Records</h2>
+                <p>Competition results and personal bests</p>
+              </div>
+              {coach && (
+                <button onClick={openAddRecord} disabled={athletes.length === 0}>
+                  <Plus size={17} /> Add Record
+                </button>
+              )}
+            </div>
+
+            {showRecordForm && (
+              <form onSubmit={saveRecord} className="athlete-form">
+                <div className="line">
+                  <h2>New Performance Record</h2>
+                  <button type="button" onClick={() => setShowRecordForm(false)}>
+                    <X size={17} />
+                  </button>
+                </div>
+
+                <label>
+                  Athlete *
+                  <select
+                    required
+                    value={recordForm.athleteId}
+                    onChange={e => {
+                      const athlete = athletes.find(a => a.id === e.target.value);
+                      const events = athlete ? getAthleteEvents(athlete) : [];
+                      setRecordForm(previous => ({
+                        ...previous,
+                        athleteId: e.target.value,
+                        event: events.includes(previous.event) ? previous.event : ""
+                      }));
+                    }}
+                  >
+                    <option value="">Select athlete</option>
+                    {athletes.map(athlete => (
+                      <option key={athlete.id} value={athlete.id}>
+                        {athlete.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  Event *
+                  <select
+                    required
+                    value={recordForm.event}
+                    onChange={e => updateRecordField("event", e.target.value)}
+                    disabled={!recordForm.athleteId}
+                  >
+                    <option value="">Select event</option>
+                    {(
+                      athletes.find(a => a.id === recordForm.athleteId)
+                        ? getAthleteEvents(athletes.find(a => a.id === recordForm.athleteId))
+                        : []
+                    ).map(event => (
+                      <option key={event} value={event}>{event}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  Competition name
+                  <input
+                    value={recordForm.competition}
+                    onChange={e => updateRecordField("competition", e.target.value)}
+                    placeholder="e.g. Malolos City Meet"
+                  />
+                </label>
+
+                <label>
+                  Competition date *
+                  <input
+                    type="date"
+                    required
+                    value={recordForm.date}
+                    onChange={e => updateRecordField("date", e.target.value)}
+                  />
+                </label>
+
+                <label>
+                  Result *
+                  <input
+                    required
+                    value={recordForm.result}
+                    onChange={e => updateRecordField("result", e.target.value)}
+                    placeholder="e.g. 12.45 or 5.20m"
+                  />
+                </label>
+
+                <label>
+                  Timing type
+                  <select
+                    value={recordForm.timingType}
+                    onChange={e => updateRecordField("timingType", e.target.value)}
+                  >
+                    <option value="Electronic">Electronic Time (FAT)</option>
+                    <option value="Hand Time">Hand Time</option>
+                    <option value="Distance Measurement">Distance Measurement</option>
+                  </select>
+                </label>
+
+                <label>
+                  <span>
+                    <input
+                      type="checkbox"
+                      checked={recordForm.personalBest}
+                      onChange={e => updateRecordField("personalBest", e.target.checked)}
+                    />
+                    {" "}Mark as Personal Best (PB)
+                  </span>
+                </label>
+
+                <button type="submit" disabled={savingRecord}>
+                  {savingRecord ? "Saving..." : "Save Performance Record"}
+                </button>
+              </form>
+            )}
+
             {records.length === 0 ? (
               <p>No performance records yet.</p>
             ) : (
               records.map(record => (
-                <p className="line" key={record.id}>
-                  <b>{record.athleteName || "Athlete"}</b>
-                  <span>
-                    {record.event || "Event"} · {record.time || "—"} ·{" "}
-                    {record.timingType || "—"}
-                  </span>
-                </p>
+                <div className="line" key={record.id}>
+                  <div>
+                    <b>{record.athleteName || "Athlete"}</b>
+                    <p>
+                      {record.event || "Event"} · {record.result || record.time || "—"}
+                    </p>
+                    <small>
+                      {record.competition || "Competition not specified"} ·{" "}
+                      {record.date || "No date"} · {record.timingType || "—"}
+                    </small>
+                    {record.personalBest && (
+                      <p><Trophy size={15} /> Personal Best (PB)</p>
+                    )}
+                  </div>
+                  {coach && (
+                    <button
+                      type="button"
+                      onClick={() => removeRecord(record)}
+                      title="Delete record"
+                    >
+                      <Trash2 size={17} />
+                    </button>
+                  )}
+                </div>
               ))
             )}
           </section>
