@@ -64,36 +64,50 @@ const emptyRecord = {
   timingType: "Electronic"
 };
 
-// Converts results such as 12.45, 5.20m, or 1:02.34 into numbers.
-function parsePerformanceResult(value) {
+// Parse running times and field-event distances separately.
+function parsePerformanceResult(value, event = "") {
   const cleaned = String(value || "").trim().replace(/,/g, "");
 
   if (!cleaned) return NaN;
 
-  if (cleaned.includes(":")) {
-    const parts = cleaned.split(":");
+  // Running events: SS.mmm or MM:SS.mmm
+  if (runningEvents.includes(event)) {
+    if (cleaned.includes(":")) {
+      const match = cleaned.match(
+        /^(\d+):(\d{1,2})(?:\.(\d{1,3}))?$/
+      );
 
-    if (parts.length === 2) {
-      const minutes = Number(parts[0]);
-      const seconds = Number(parts[1]);
+      if (!match) return NaN;
 
-      if (
-        Number.isFinite(minutes) &&
-        Number.isFinite(seconds) &&
-        minutes >= 0 &&
-        seconds >= 0 &&
-        seconds < 60
-      ) {
-        return minutes * 60 + seconds;
-      }
+      const minutes = Number(match[1]);
+      const seconds = Number(match[2]);
+      const milliseconds = Number(
+        (match[3] || "0").padEnd(3, "0")
+      );
+
+      if (seconds >= 60) return NaN;
+
+      return minutes * 60 + seconds + milliseconds / 1000;
     }
 
-    return NaN;
+    const match = cleaned.match(/^(\d+)(?:\.(\d{1,3}))?$/);
+
+    if (!match) return NaN;
+
+    const seconds = Number(match[1]);
+    const milliseconds = Number(
+      (match[2] || "0").padEnd(3, "0")
+    );
+
+    return seconds + milliseconds / 1000;
   }
 
-  const match = cleaned.match(/^\d+(?:\.\d+)?/);
+  // Field events: distance or points, e.g. 5.20m or 10.50
+  const match = cleaned.match(/^(\d+)(?:\.(\d+))?\s*m?$/i);
 
-  return match ? Number(match[0]) : NaN;
+  if (!match) return NaN;
+
+  return Number(cleaned.replace(/m$/i, "").trim());
 }
 
 export default function App() {
@@ -419,12 +433,13 @@ export default function App() {
     }
 
     const newValue = parsePerformanceResult(
-      recordForm.result
+      recordForm.result,
+      recordForm.event
     );
 
     if (!Number.isFinite(newValue) || newValue <= 0) {
       setError(
-        "Please enter a valid result. Example: 12.45, 5.20m, or 1:02.34."
+        "Invalid result. Running: 12.345 or 01:02.345. Field events: 5.20."
       );
       return;
     }
@@ -433,16 +448,15 @@ export default function App() {
     setError("");
 
     try {
-      // Get all existing records for this athlete and event.
+      // Fetch all records for this athlete.
+      // Filter by event locally to avoid a composite-index requirement.
       const previousSnapshot = await getDocs(
         query(
           collection(db, "performanceRecords"),
-          where("athleteId", "==", athlete.id),
-          where("event", "==", recordForm.event)
+          where("athleteId", "==", athlete.id)
         )
       );
 
-      // Compare records using the same timing type.
       const comparableRecords = previousSnapshot.docs
         .map(recordDoc => ({
           id: recordDoc.id,
@@ -452,12 +466,16 @@ export default function App() {
           const oldTimingType =
             record.timingType || "Electronic";
 
-          return oldTimingType === recordForm.timingType;
+          return (
+            record.event === recordForm.event &&
+            oldTimingType === recordForm.timingType
+          );
         })
         .map(record => ({
           ...record,
           numericResult: parsePerformanceResult(
-            record.result || record.time
+            record.result || record.time,
+            record.event
           )
         }))
         .filter(record =>
@@ -466,7 +484,7 @@ export default function App() {
         );
 
       // Running: lower is better.
-      // Jumps, throws and multi-event: higher is better.
+      // Jumps and throws: higher is better.
       const lowerIsBetter = runningEvents.includes(
         recordForm.event
       );
@@ -502,7 +520,6 @@ export default function App() {
             : newValue > currentBest
         );
 
-      // Save new record and update previous PB in one batch.
       const batch = writeBatch(db);
 
       const newRecordRef = doc(
@@ -544,10 +561,8 @@ export default function App() {
       await loadTeamData();
 
       if (isNewPersonalBest) {
-        setError("");
         alert("New Personal Best! Congratulations!");
       } else {
-        setError("");
         alert("Performance record saved successfully.");
       }
     } catch (e) {
@@ -1084,12 +1099,23 @@ export default function App() {
                   Result *
                   <input
                     required
+                    type="text"
+                    inputMode="decimal"
                     value={recordForm.result}
                     onChange={e =>
                       updateRecordField("result", e.target.value)
                     }
-                    placeholder="e.g. 12.45 or 5.20m or 1:02.34"
+                    placeholder={
+                      runningEvents.includes(recordForm.event)
+                        ? "e.g. 12.345 or 01:02.345"
+                        : "e.g. 5.20 or 10.50"
+                    }
                   />
+                  <small>
+                    {runningEvents.includes(recordForm.event)
+                      ? "Running: SS.mmm or MM:SS.mmm. Example: 12.345 or 01:02.345."
+                      : "Enter distance in meters. Example: 5.20 or 10.50."}
+                  </small>
                 </label>
 
                 <label>
